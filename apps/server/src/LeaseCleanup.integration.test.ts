@@ -209,8 +209,21 @@ it.effect(
       assert.equal(freshReport.counts.removed, 0);
       assert.isTrue(yield* f.fs.exists(f.slot));
 
-      // Once older than worktreeAfterDays, the unbound lease is reclaimed and its branch survives.
       yield* TestClock.setTime(Date.parse("2026-01-10T00:00:00Z"));
+      // No conversation can recover this checkout's own work, so expiry keeps it.
+      yield* f.fs.writeFileString(f.path.join(f.slot, "file"), "uncommitted\n");
+      const dirty = yield* cleanup.runNow;
+      assert.equal(dirty.counts.removed, 0);
+      assert.match(dirty.entries[0]?.reason ?? "", /uncommitted changes/);
+      yield* f.git({ cwd: f.slot, args: ["checkout", "--", "file"] });
+      yield* f.git({ cwd: f.slot, args: ["checkout", "--detach"] });
+      yield* f.git({ cwd: f.slot, args: ["commit", "--allow-empty", "-m", "local only"] });
+      const detached = yield* cleanup.runNow;
+      assert.equal(detached.counts.removed, 0);
+      assert.match(detached.entries[0]?.reason ?? "", /commits not on a remote-tracking ref/);
+      yield* f.git({ cwd: f.slot, args: ["checkout", "abandoned-orphan"] });
+
+      // An expired unbound lease without local work is reclaimed and its branch survives.
       const report = yield* cleanup.runNow;
       assert.equal(report.counts.removed, 1, JSON.stringify(report.entries));
       assert.isFalse(yield* f.fs.exists(f.slot));

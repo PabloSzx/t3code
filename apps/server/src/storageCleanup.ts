@@ -1247,6 +1247,25 @@ const make = Effect.gen(function* () {
       const fullRef = symbolic.exitCode === 0 ? symbolic.stdout.trim() : "";
       const branch = fullRef.startsWith("refs/heads/") ? fullRef.slice("refs/heads/".length) : null;
       const head = yield* git.resolveCommit({ cwd: input.path, revision: "HEAD" });
+      // No conversation references this checkout, so its own work is the only copy.
+      const localWorkReason = Effect.fn("StorageCleanup.orphanLeaseLocalWork")(function* (
+        rules: WorktreeCleanupRules,
+      ) {
+        const changes = yield* localChangesReason(input.path, rules);
+        if (changes !== null) return changes;
+        if (branch !== null) return null;
+        const unpublished = yield* git.execute({
+          operation: "StorageCleanup.orphanLeaseDetachedCommits",
+          cwd: input.path,
+          args: ["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"],
+          maxOutputBytes: 1024,
+        });
+        return unpublished.stdoutTruncated || unpublished.stdout.trim() !== ""
+          ? "detached HEAD has commits not on a remote-tracking ref"
+          : null;
+      });
+      const localWork = yield* localWorkReason(settings);
+      if (localWork !== null) return { kind: "kept" as const, reason: localWork };
       const inspectUnbound = Effect.fn("StorageCleanup.recheckOrphanLease")(function* () {
         if (yield* containsProjectRoot(removalRoot, yield* projectStore.listShells()))
           return "contains a project checkout";
@@ -1258,6 +1277,16 @@ const make = Effect.gen(function* () {
           currentSettings.worktreeAfterDays ?? currentSettings.worktreeSettledAfterDays;
         if (currentDays === null || input.now < acquiredAt + currentDays * DAY_MS)
           return "settings changed since check";
+        const branchNow = yield* git.execute({
+          operation: "StorageCleanup.orphanLeaseBranch",
+          cwd: input.path,
+          args: ["symbolic-ref", "--quiet", "HEAD"],
+          allowNonZeroExit: true,
+        });
+        if ((branchNow.exitCode === 0 ? branchNow.stdout.trim() : "") !== fullRef)
+          return "repository or branch changed";
+        const currentLocalWork = yield* localWorkReason(currentSettings);
+        if (currentLocalWork !== null) return currentLocalWork;
         const currentOwned = yield* treehouseLeases
           .read(input.path)
           .pipe(Effect.orElseSucceed(() => null));

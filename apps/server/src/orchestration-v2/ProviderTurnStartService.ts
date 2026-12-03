@@ -2,6 +2,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   CommandId,
+  GitCommandError,
   latestProviderTurnForAttempt,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
@@ -96,10 +97,18 @@ class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoB
   }
 }
 
+const isGitCommandError = Schema.is(GitCommandError);
+
 const workspaceFailureMessage = (error: WorkspaceAccess.WorkspaceAccessError): string => {
   let cause: unknown = error;
   for (let depth = 0; depth < 8; depth++) {
     if (TreehouseLeases.isTreehouseLeaseError(cause)) return cause.message;
+    if (
+      isGitCommandError(cause) &&
+      cause.operation === "TreehouseWorktrees.run" &&
+      cause.detail.startsWith("Treehouse worktree pool is full:")
+    )
+      return cause.detail;
     if (!Predicate.hasProperty(cause, "cause")) break;
     cause = cause.cause;
   }

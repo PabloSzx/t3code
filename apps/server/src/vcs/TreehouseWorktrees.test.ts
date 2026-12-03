@@ -930,6 +930,80 @@ await import("./allocator-impl.mjs");
       }).pipe(provide),
   );
 
+  it.live("surfaces Treehouse pool-full errors cleanly from create", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.fs.writeFileString(
+        f.binary,
+        `#!${process.execPath}
+process.stderr.write("🌳 Setting up worktree...\\nall 80 worktrees are in use or dirty (max_trees = 80). Run 'treehouse status' to see details, or increase max_trees in treehouse.toml\\n");
+process.exit(1);
+`,
+      );
+      const failure = yield* f.driver
+        .createWorktree({ cwd: f.cwd, refName: "main", path: null })
+        .pipe(Effect.flip);
+      expect(failure.detail).toBe(
+        "Treehouse worktree pool is full: all 80 worktrees are in use or dirty (max_trees = 80). Run 'treehouse status' to see details, or increase max_trees in treehouse.toml",
+      );
+    }).pipe(provide),
+  );
+
+  it.live.each(["dead-owner", "live-owner"] as const)(
+    "resumes an interrupted destroy only after the previous server owner exits (%s)",
+    (state) =>
+      Effect.gen(function* () {
+        const f = yield* accessFixture();
+        const config = yield* ServerConfig.ServerConfig;
+        const owned = yield* f.leases.read(f.slot);
+        assert.isNotNull(owned);
+        const owner = yield* ServerOwnership.acquireServerOwnership(
+          config.serverRuntimeStatePath,
+        ).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, f.root),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+        yield* owner.publish(
+          yield* ServerRuntimeState.makePersistedServerRuntimeState({
+            config: { host: undefined, devUrl: undefined },
+            port: 1234,
+          }),
+        );
+        yield* f.fs.writeFileString(
+          owned!.recordPath,
+          JSON.stringify({
+            ...owned!.record,
+            pool: f.path.join(f.root, "pool"),
+            release: {
+              projectPath: f.cwd,
+              repository: f.path.join(f.cwd, ".git"),
+              branch: "access-owner",
+              headSha: f.parentSha,
+              threadIds: [f.context.threadId],
+              ownerPid: state === "dead-owner" ? process.pid : process.ppid,
+              ...(state === "dead-owner" ? { ownerId: "previous-server-owner" } : {}),
+            },
+          }),
+        );
+        const result = yield* f.treehouse.resumeInterruptedDestroy({
+          path: f.slot,
+          leaseId: owned!.record.lease.lease_id,
+        });
+        if (state === "dead-owner") {
+          expect(result).toEqual({ kind: "removed", repositoryPath: f.cwd });
+          expect(yield* f.fs.exists(f.slot)).toBe(false);
+          const released = yield* f.leases.releasedThread({
+            path: f.slot,
+            threadId: f.context.threadId,
+          });
+          expect(released?.record.returned).toBe(true);
+        } else {
+          expect(result.kind).toBe("skipped");
+          expect(yield* f.fs.exists(f.slot)).toBe(true);
+        }
+      }).pipe(provide),
+  );
+
   it.live.each(["external return", "durable marking"] as const)(
     "blocks retry and resume after an uncertain %s",
     (failure) =>

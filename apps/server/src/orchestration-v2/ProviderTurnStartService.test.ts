@@ -1597,6 +1597,114 @@ effectIt.live.each(["normal", "legacy", "occupied branch"] as const)(
     ),
 );
 
+effectIt.live(
+  "reports Treehouse pool exhaustion clearly when workspace resume cannot allocate a slot",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* treehouseFixture();
+      const config = yield* ServerConfig.ServerConfig;
+      const sink = yield* EventSink.EventSinkV2;
+      const treehouse = yield* TreehouseWorktrees.TreehouseWorktrees.pipe(
+        Effect.provide(TreehouseWorktrees.layer),
+      );
+      yield* f.driver.createWorktree({
+        cwd: f.cwd,
+        refName: f.parentSha,
+        newRefName: "feature/restore",
+        path: null,
+      });
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        workspaceRoot: f.cwd,
+        worktreePath: f.slot,
+        worktreesDir: f.path.join(f.root, "pool"),
+        stateDir: config.stateDir,
+        fileSystem: f.fs,
+        failReadsAfterRunning: true,
+      });
+      const threadId = harness.projection().thread.id;
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("pool-full-created"),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: threadId,
+              projectId: harness.projection().thread.projectId,
+              title: "Retained conversation",
+              createdBy: "user",
+              creationSource: "web",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: "feature/restore",
+              worktreePath: f.slot,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: null,
+                rootThreadId: threadId,
+                relationshipToParent: null,
+              },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          },
+        ],
+      });
+      yield* f.leases.bindThread({ path: f.slot, threadId, sequence: 1 });
+      yield* treehouse.returnIdle({
+        cwd: f.cwd,
+        path: f.slot,
+        branch: "feature/restore",
+        headSha: f.parentSha,
+        threadIds: [threadId],
+        recheck: Effect.succeed(null),
+      });
+      yield* f.fs.writeFileString(
+        f.binary,
+        `#!${process.execPath}
+process.stderr.write("🌳 Setting up worktree...\\nall 80 worktrees are in use or dirty (max_trees = 80). Run 'treehouse status' to see details, or increase max_trees in treehouse.toml\\n");
+process.exit(1);
+`,
+      );
+      yield* harness.start;
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.projection().runs.at(-1)).toMatchObject({ status: "failed", startedAt: null });
+      expect(harness.projection().turnItems).toMatchObject([
+        {
+          type: "error",
+          title: "Couldn't activate thread workspace",
+          failure: {
+            message: expect.stringContaining(
+              "Treehouse worktree pool is full: all 80 worktrees are in use or dirty (max_trees = 80)",
+            ),
+          },
+        },
+      ]);
+    }).pipe(
+      Effect.provide(
+        EventSink.layer.pipe(
+          Layer.provideMerge(
+            Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
+              Layer.provideMerge(Sqlite.layerMemory),
+            ),
+          ),
+          Layer.provideMerge(treehouseTestLayer),
+        ),
+      ),
+    ),
+);
+
 effectIt.effect.each(["missing", "recycled"])(
   "refuses native recovery for a %s Treehouse checkout",
   (state) =>

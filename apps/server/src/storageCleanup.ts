@@ -1190,6 +1190,127 @@ const make = Effect.gen(function* () {
     return { kind: "removed" as const, bytes, repositoryPath };
   });
 
+  const purgeUnboundExpiredLease = Effect.fn("StorageCleanup.purgeUnboundExpiredLease")(
+    function* (input: {
+      readonly path: string;
+      readonly leaseId: string;
+      readonly serverSettings: ServerSettings;
+      readonly now: number;
+      readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly workspaceRoot: string }>;
+    }) {
+      const owned = yield* treehouseLeases.read(input.path).pipe(Effect.orElseSucceed(() => null));
+      if (owned === null || owned.record.lease.lease_id !== input.leaseId) return null;
+      const acquiredAt = Option.getOrNull(
+        DateTime.make(owned.record.lease.leased_at).pipe(Option.map(DateTime.toEpochMillis)),
+      );
+      if (acquiredAt === null || acquiredAt > input.now) return null;
+      const listed = yield* git.execute({
+        operation: "StorageCleanup.orphanLeaseRepository",
+        cwd: input.path,
+        args: ["worktree", "list", "--porcelain", "-z"],
+        maxOutputBytes: 1024 * 1024,
+      });
+      const first = listed.stdout.split("\0")[0];
+      if (listed.stdoutTruncated || listed.stderrTruncated || !first?.startsWith("worktree "))
+        return { kind: "kept" as const, reason: "checkout repository could not be verified" };
+      const pool = yield* TreehouseLeases.treehousePoolForPath(input.path);
+      if (pool === null)
+        return { kind: "kept" as const, reason: "allocator pool could not be verified" };
+      const parent = path.dirname(input.path);
+      const removalRoot = parent !== pool && inside(pool, parent) ? parent : input.path;
+      const repositoryPath = yield* fs.realPath(first.slice("worktree ".length));
+      if (repositoryPath === input.path)
+        return { kind: "kept" as const, reason: "contains a project checkout" };
+      const allProjects = yield* projectStore.listShells();
+      if (yield* containsProjectRoot(removalRoot, allProjects))
+        return { kind: "kept" as const, reason: "contains a project checkout" };
+      const matchingProject = yield* Effect.forEach(input.projects, (project) =>
+        fs.realPath(path.resolve(project.workspaceRoot)).pipe(
+          Effect.orElseSucceed(() => path.resolve(project.workspaceRoot)),
+          Effect.map((realRoot) => (realRoot === repositoryPath ? project : null)),
+        ),
+      ).pipe(Effect.map((matches) => matches.find((project) => project !== null) ?? null));
+      const settings = resolveWorktreeCleanup(input.serverSettings, matchingProject?.id ?? null);
+      const expiryDays = settings.worktreeAfterDays ?? settings.worktreeSettledAfterDays;
+      if (expiryDays === null) return null;
+      const dueAt = acquiredAt + expiryDays * DAY_MS;
+      if (input.now < dueAt) {
+        yield* deferWorktree(dueAt);
+        return null;
+      }
+      const symbolic = yield* git.execute({
+        operation: "StorageCleanup.orphanLeaseBranch",
+        cwd: input.path,
+        args: ["symbolic-ref", "--quiet", "HEAD"],
+        allowNonZeroExit: true,
+      });
+      const fullRef = symbolic.exitCode === 0 ? symbolic.stdout.trim() : "";
+      const branch = fullRef.startsWith("refs/heads/") ? fullRef.slice("refs/heads/".length) : null;
+      const head = yield* git.resolveCommit({ cwd: input.path, revision: "HEAD" });
+      const inspectUnbound = Effect.fn("StorageCleanup.recheckOrphanLease")(function* () {
+        if (yield* containsProjectRoot(removalRoot, yield* projectStore.listShells()))
+          return "contains a project checkout";
+        const currentSettings = resolveWorktreeCleanup(
+          yield* settingsService.getSettings,
+          matchingProject?.id ?? null,
+        );
+        const currentDays =
+          currentSettings.worktreeAfterDays ?? currentSettings.worktreeSettledAfterDays;
+        if (currentDays === null || input.now < acquiredAt + currentDays * DAY_MS)
+          return "settings changed since check";
+        const currentOwned = yield* treehouseLeases
+          .read(input.path)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (currentOwned === null || currentOwned.record.lease.lease_id !== input.leaseId)
+          return "Treehouse lease generation changed since check";
+        const unused = yield* treehouseLeases
+          .assertUnused({ owned: currentOwned, allowedThreadIds: [] })
+          .pipe(Effect.result);
+        if (unused._tag === "Failure") return "Treehouse lease is bound or in use";
+        return null;
+      });
+      const blockedBeforeClose = yield* withWorkspaceLease(
+        input.path,
+        Effect.gen(function* () {
+          const reason = yield* inspectUnbound();
+          if (reason !== null) return reason;
+          for (const session of yield* sessionsInWorktree(removalRoot))
+            if (yield* providerSessions.isLive(session.id)) return "provider session is still open";
+          return null;
+        }),
+      );
+      if (blockedBeforeClose !== null) return { kind: "kept" as const, reason: blockedBeforeClose };
+      if (hasTerminal(removalRoot)) return { kind: "kept" as const, reason: "open terminal" };
+      const bytes = yield* measureWorktree(removalRoot).pipe(
+        Effect.timeout("1 second"),
+        Effect.orElseSucceed(() => null),
+      );
+      const blocked = yield* treehouse.destroyIdle({
+        cwd: repositoryPath,
+        path: input.path,
+        branch: branch ?? "",
+        headSha: head.commitSha,
+        leaseId: input.leaseId,
+        threadIds: [],
+        recheck: inspectUnbound().pipe(
+          Effect.mapError(
+            (cause) =>
+              new GitCommandError({
+                operation: "StorageCleanup.recheckOrphanLease",
+                command: "treehouse destroy",
+                cwd: repositoryPath,
+                detail: "Could not recheck orphaned lease ownership.",
+                cause,
+              }),
+          ),
+        ),
+      });
+      if (blocked !== null) return { kind: "kept" as const, reason: blocked };
+      yield* gitManager.invalidateStatus(repositoryPath);
+      return { kind: "removed" as const, bytes, repositoryPath };
+    },
+  );
+
   const cleanWorktrees = Effect.fn("StorageCleanup.cleanWorktrees")(function* (
     serverSettings: ServerSettings,
     now: number,
@@ -1272,19 +1393,6 @@ const make = Effect.gen(function* () {
       generations.set(worktreePath, current.success.leaseId);
       if (!current.success.verified) ownershipErrors.add(worktreePath);
       for (const thread of current.success.threads) currentIds.add(thread.id);
-      if (current.success.threads.length === 0 && current.success.leaseId !== null)
-        entries.push({
-          kind: "worktree",
-          outcome: "kept",
-          reason: "Current Treehouse lease has no verified thread owner",
-          leaseId: current.success.leaseId ?? undefined,
-          path: worktreePath,
-          projectPath: null,
-          threadId: null,
-          threadTitle: null,
-          bytes: null,
-          files: null,
-        });
     }
     deletedThreads = deletedThreads.filter((thread) => currentIds.has(thread.id));
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
@@ -1778,12 +1886,125 @@ const make = Effect.gen(function* () {
     }
     if (heldInventory._tag === "Success") {
       for (const held of heldInventory.success) {
+        const retryableIndex = entries.findIndex(
+          (entry) =>
+            entry.path === held.path &&
+            entry.leaseId === held.leaseId &&
+            entry.outcome === "kept" &&
+            (entry.reason === "Current Treehouse ownership could not be verified" ||
+              entry.reason === "Treehouse return needs operator verification"),
+        );
+        if (
+          retryableIndex === -1 &&
+          entries.some((entry) => entry.path === held.path && entry.leaseId === held.leaseId)
+        )
+          continue;
+        if (!held.verified && held.leaseId !== null) {
+          const resumed = yield* treehouse
+            .resumeInterruptedDestroy({ path: held.path, leaseId: held.leaseId })
+            .pipe(Effect.result);
+          if (resumed._tag === "Success" && resumed.success.kind === "removed") {
+            if (retryableIndex !== -1) entries.splice(retryableIndex, 1);
+            yield* gitManager.invalidateStatus(resumed.success.repositoryPath);
+            entries.push({
+              kind: "worktree",
+              outcome: "removed",
+              path: held.path,
+              leaseId: held.leaseId,
+              reason: "Completed interrupted expired checkout removal",
+              projectPath: resumed.success.repositoryPath,
+              threadId: null,
+              threadTitle: null,
+              bytes: null,
+              files: null,
+            });
+            continue;
+          }
+          if (resumed._tag === "Failure") {
+            if (retryableIndex !== -1) entries.splice(retryableIndex, 1);
+            entries.push({
+              kind: "worktree",
+              outcome: "failed",
+              path: held.path,
+              leaseId: held.leaseId,
+              reason: cleanupFailureReason(resumed.failure),
+              projectPath: null,
+              threadId: null,
+              threadTitle: null,
+              bytes: null,
+              files: null,
+            });
+            continue;
+          }
+        }
         if (entries.some((entry) => entry.path === held.path && entry.leaseId === held.leaseId))
           continue;
         const owner =
           generations.get(held.path) === held.leaseId
             ? (groups.get(held.path) ?? deletedByPath.get(held.path))?.[0]
             : undefined;
+        if (held.verified && held.leaseId !== null && owner === undefined) {
+          const pathReason = yield* fs.exists(held.path).pipe(
+            Effect.flatMap((exists) =>
+              exists ? worktreePathReason(held.path, true) : Effect.succeed("missing checkout"),
+            ),
+            Effect.orElseSucceed(() => "checkout path could not be verified"),
+          );
+          if (pathReason === null) {
+            const purged = yield* purgeUnboundExpiredLease({
+              path: held.path,
+              leaseId: held.leaseId,
+              serverSettings,
+              now,
+              projects: snapshot.projects,
+            }).pipe(Effect.result);
+            if (purged._tag === "Success" && purged.success?.kind === "removed") {
+              entries.push({
+                kind: "worktree",
+                outcome: "removed",
+                path: held.path,
+                leaseId: held.leaseId,
+                reason: "Expired unbound Treehouse checkout removed",
+                projectPath: purged.success.repositoryPath,
+                threadId: null,
+                threadTitle: null,
+                bytes: purged.success.bytes,
+                files: null,
+              });
+              continue;
+            }
+            if (purged._tag === "Failure") {
+              entries.push({
+                kind: "worktree",
+                outcome: "failed",
+                path: held.path,
+                leaseId: held.leaseId,
+                reason: cleanupFailureReason(purged.failure),
+                projectPath: null,
+                threadId: null,
+                threadTitle: null,
+                bytes: null,
+                files: null,
+              });
+              continue;
+            }
+            if (purged.success?.kind === "kept") {
+              entries.push({
+                kind: "worktree",
+                outcome: "kept",
+                path: held.path,
+                leaseId: held.leaseId,
+                reason: sentence(purged.success.reason),
+                projectPath: null,
+                threadId: null,
+                threadTitle: null,
+                bytes: null,
+                files: null,
+              });
+              continue;
+            }
+          }
+        }
         entries.push({
           kind: "worktree",
           outcome: "kept",

@@ -48,6 +48,10 @@ export interface TreehouseIdleReturnOptions {
 export interface TreehouseIdleDestroyOptions extends TreehouseIdleReturnOptions {
   readonly leaseId: string;
 }
+export interface TreehouseInterruptedDestroyOptions {
+  readonly path: string;
+  readonly leaseId: string;
+}
 export interface TreehouseResumeOptions {
   readonly projectId?: ProjectId;
   readonly cwd: string;
@@ -73,6 +77,13 @@ export class TreehouseWorktrees extends Context.Service<
     readonly destroyIdle: (
       input: TreehouseIdleDestroyOptions,
     ) => Effect.Effect<string | null, GitCommandError>;
+    readonly resumeInterruptedDestroy: (
+      input: TreehouseInterruptedDestroyOptions,
+    ) => Effect.Effect<
+      | { readonly kind: "removed"; readonly repositoryPath: string }
+      | { readonly kind: "skipped"; readonly reason: string },
+      GitCommandError
+    >;
     readonly resume: (
       input: TreehouseResumeOptions,
     ) => Effect.Effect<string | null, GitCommandError>;
@@ -117,12 +128,21 @@ const make = Effect.gen(function* () {
       maxOutputBytes: 1024 * 1024,
     });
     if (output.code !== 0 || output.stdoutTruncated || output.stderrTruncated) {
+      const poolFull =
+        input.command !== "git" && input.args[0] === "get"
+          ? output.stderr
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .find((line) => /^all \d+ worktrees are in use/i.test(line))
+          : undefined;
       return yield* new GitCommandError({
         operation: "TreehouseWorktrees.run",
         command: input.command,
         cwd: input.cwd,
         detail:
-          "Treehouse worktree operation failed. T3 retains ownership evidence; inspect the pool before retrying.",
+          poolFull !== undefined
+            ? `Treehouse worktree pool is full: ${poolFull}`
+            : "Treehouse worktree operation failed. T3 retains ownership evidence; inspect the pool before retrying.",
         cause: output,
       });
     }
@@ -635,6 +655,73 @@ const make = Effect.gen(function* () {
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),
           Effect.mapError((cause) => mapError({ cwd: input.cwd, cause })),
+        ),
+    ),
+    resumeInterruptedDestroy: Effect.fn("TreehouseWorktrees.resumeInterruptedDestroy")(
+      function* (input) {
+        if (yield* HostProcess.isWindows)
+          return {
+            kind: "skipped" as const,
+            reason: "Treehouse expiry deletion needs a junction-safe Windows backend",
+          };
+        return yield* withWorkspaceLease(
+          path.resolve(input.path),
+          Effect.gen(function* () {
+            const releasing = yield* leases.withLock({
+              path: input.path,
+              effect: leases.readInterruptedCleanup(input),
+            });
+            if (releasing === null || releasing.record.release === undefined)
+              return {
+                kind: "skipped" as const,
+                reason: "Treehouse cleanup is active or no longer interrupted",
+              };
+            const projectPath = releasing.record.release.projectPath;
+            const help = yield* run({
+              cwd: projectPath,
+              command: releasing.record.binary,
+              args: ["destroy", "--help"],
+            });
+            if (
+              !help.includes("--if-lease-id") ||
+              !help.includes("--expire-after") ||
+              !help.includes("--terminate-agent-sessions")
+            )
+              return {
+                kind: "skipped" as const,
+                reason:
+                  "recorded Treehouse binary needs verified process-terminating destroy support",
+              };
+            yield* run({
+              cwd: projectPath,
+              command: releasing.record.binary,
+              args: [
+                "destroy",
+                releasing.record.lease.path,
+                "--yes",
+                "--include-leased",
+                "--include-unlanded",
+                "--include-in-use",
+                "--if-lease-id",
+                input.leaseId,
+                "--expire-after",
+                "1ns",
+                "--terminate-agent-sessions",
+              ],
+            });
+            yield* leases.withLock({
+              path: input.path,
+              effect: leases.markReturned(releasing),
+            });
+            return { kind: "removed" as const, repositoryPath: projectPath };
+          }),
+        );
+      },
+      (effect, input) =>
+        effect.pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+          Effect.mapError((cause) => mapError({ cwd: input.path, cause })),
         ),
     ),
     resume: Effect.fn("TreehouseWorktrees.resume")(

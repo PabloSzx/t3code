@@ -31,24 +31,43 @@ export function worktreeActivityAt(thread: OrchestrationV2ThreadShell): number {
   );
 }
 
-/** Only a complete subagent or side chat chain within this worktree shares ownership. */
+/**
+ * Only a complete subagent or side chat chain within this worktree shares ownership.
+ * When a parent thread has moved away and left multiple subagents or side chats from
+ * the same root lineage behind, return a deterministic representative so cleanup can
+ * still retire the abandoned checkout once every member is idle and expired.
+ */
 export function worktreeOwner<T extends Pick<OrchestrationV2ThreadShell, "id" | "lineage">>(
   threads: ReadonlyArray<T>,
 ) {
   if (threads.length === 1) return threads[0];
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const tops = threads.filter((thread) => !byId.has(thread.lineage.parentThreadId!));
-  if (tops.length !== 1) return undefined;
-  const owner = tops[0]!;
+  if (tops.length === 0) return undefined;
+  const rootThreadId = tops[0]!.lineage.rootThreadId;
+  const owner =
+    tops.length === 1
+      ? tops[0]!
+      : tops.every(
+            (thread) =>
+              thread.id !== rootThreadId &&
+              thread.lineage.rootThreadId === rootThreadId &&
+              (thread.lineage.relationshipToParent === "subagent" ||
+                thread.lineage.sideChat === true),
+          )
+        ? tops.reduce((best, candidate) => (candidate.id < best.id ? candidate : best))
+        : undefined;
+  if (owner === undefined) return undefined;
+  const topIds = new Set(tops.map((thread) => thread.id));
   for (const thread of threads) {
     let current = thread;
     const seen = new Set<string>();
-    while (current.id !== owner.id) {
+    while (!topIds.has(current.id)) {
       if (
         seen.has(current.id) ||
         (current.lineage.relationshipToParent !== "subagent" &&
           current.lineage.sideChat !== true) ||
-        current.lineage.rootThreadId !== owner.lineage.rootThreadId
+        current.lineage.rootThreadId !== rootThreadId
       )
         return undefined;
       seen.add(current.id);

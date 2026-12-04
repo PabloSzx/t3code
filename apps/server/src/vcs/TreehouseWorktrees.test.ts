@@ -949,7 +949,7 @@ process.exit(1);
     }).pipe(provide),
   );
 
-  it.live.each(["dead-owner", "live-owner"] as const)(
+  it.live.each(["dead-owner", "dead-owner-markerless", "live-owner"] as const)(
     "resumes an interrupted destroy only after the previous server owner exits (%s)",
     (state) =>
       Effect.gen(function* () {
@@ -969,6 +969,7 @@ process.exit(1);
             port: 1234,
           }),
         );
+        const deadOwner = state !== "live-owner";
         yield* f.fs.writeFileString(
           owned!.recordPath,
           JSON.stringify({
@@ -980,16 +981,18 @@ process.exit(1);
               branch: "access-owner",
               headSha: f.parentSha,
               threadIds: [f.context.threadId],
-              ownerPid: state === "dead-owner" ? process.pid : process.ppid,
-              ...(state === "dead-owner" ? { ownerId: "previous-server-owner" } : {}),
+              ownerPid: deadOwner ? process.pid : process.ppid,
+              ...(deadOwner ? { ownerId: "previous-server-owner" } : {}),
             },
           }),
         );
+        // The previous removal got as far as deleting the checkout's Git marker.
+        if (state === "dead-owner-markerless") yield* f.fs.remove(f.path.join(f.slot, ".git"));
         const result = yield* f.treehouse.resumeInterruptedDestroy({
           path: f.slot,
           leaseId: owned!.record.lease.lease_id,
         });
-        if (state === "dead-owner") {
+        if (deadOwner) {
           expect(result).toEqual({ kind: "removed", repositoryPath: f.cwd });
           expect(yield* f.fs.exists(f.slot)).toBe(false);
           const released = yield* f.leases.releasedThread({

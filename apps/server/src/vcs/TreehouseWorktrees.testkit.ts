@@ -59,7 +59,10 @@ if (args[0] === "get") {
   const entry = state.worktrees.find(entry => entry.path === args[1]);
   if (!entry?.leased || (args.includes("--include-in-use") && (!args.includes("--expire-after") || !args.includes("--terminate-agent-sessions"))) || !args.includes("--include-leased") || !args.includes("--include-unlanded") || !args.includes("--yes") || args[args.indexOf("--if-lease-id") + 1] !== entry.lease_id) process.exit(4);
   if (existsSync(join(root, "fail-destroy"))) process.exit(5);
-  git(repo, ["worktree", "remove", "--force", "--", entry.path]);
+  // Like Treehouse, refuse age-checked expiry for a slot whose VCS marker is gone and remove it as a plain directory.
+  const markerless = existsSync(entry.path) && !existsSync(join(entry.path, ".git"));
+  if (markerless && args.includes("--expire-after")) process.exit(4);
+  if (!markerless) git(repo, ["worktree", "remove", "--force", "--", entry.path]);
   rmSync(dirname(entry.path), { recursive: true });
   state.worktrees = state.worktrees.filter(value => value !== entry);
   if (existsSync(join(root, "reacquire-after-destroy"))) {

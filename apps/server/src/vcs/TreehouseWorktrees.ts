@@ -692,21 +692,28 @@ const make = Effect.gen(function* () {
                 reason:
                   "recorded Treehouse binary needs verified process-terminating destroy support",
               };
+            const slot = releasing.record.lease.path;
+            // The interrupted removal can get past Git deleting the checkout's marker. Treehouse
+            // cannot age-check a markerless slot, so the exact lease identity fences what remains,
+            // and any process still running there makes Treehouse refuse.
+            const markerless =
+              (yield* fs.exists(slot)) &&
+              !(yield* fs.exists(path.join(slot, ".git"))) &&
+              !(yield* fs.exists(path.join(slot, ".jj")));
             yield* run({
               cwd: projectPath,
               command: releasing.record.binary,
               args: [
                 "destroy",
-                releasing.record.lease.path,
+                slot,
                 "--yes",
                 "--include-leased",
                 "--include-unlanded",
-                "--include-in-use",
                 "--if-lease-id",
                 input.leaseId,
-                "--expire-after",
-                "1ns",
-                "--terminate-agent-sessions",
+                ...(markerless
+                  ? []
+                  : ["--include-in-use", "--expire-after", "1ns", "--terminate-agent-sessions"]),
               ],
             });
             yield* leases.withLock({

@@ -34,6 +34,7 @@ import * as Path from "effect/Path";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as WorkspaceAccess from "../workspace/WorkspaceAccess.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
@@ -2007,6 +2008,7 @@ process.exit(1);
           scopes[2]!.cwd,
         );
         const captured: string[] = [];
+        const capturedRefs = new Set<string>();
         const restored: string[] = [];
         const checkpoints = yield* CheckpointService.CheckpointServiceV2.pipe(
           Effect.provide(
@@ -2014,18 +2016,23 @@ process.exit(1);
               Layer.provide(
                 Layer.mergeAll(
                   IdAllocator.layer,
+                  Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
                   Layer.mock(CheckpointStore.CheckpointStore)({
                     isGitRepository: () => Effect.succeed(true),
-                    hasCheckpointRef: () => Effect.succeed(false),
+                    hasCheckpointRef: (input) =>
+                      Effect.succeed(capturedRefs.has(input.checkpointRef)),
                     captureCheckpoint: (input) =>
                       Effect.sync(() => {
                         captured.push(input.cwd);
+                        capturedRefs.add(input.checkpointRef);
+                        return null;
                       }),
                     restoreCheckpoint: (input) =>
                       Effect.sync(() => {
                         restored.push(input.cwd);
                         return true;
                       }),
+                    deleteCheckpointRefs: () => Effect.void,
                   }),
                 ),
               ),
@@ -2050,8 +2057,12 @@ process.exit(1);
           appRunOrdinal: 0,
           capturedAt: now,
         });
-        yield* checkpoints.restore({ scope: historical, checkpoint: historicalCheckpoint });
-        assert.deepStrictEqual(captured, [replacement, replacement, replacement]);
+        yield* checkpoints.restore({
+          targets: [{ scope: historical, checkpoint: historicalCheckpoint }],
+          scopes: [historical],
+        });
+        // Baseline, two turn captures and the rewind's own snapshot of the folder.
+        assert.deepStrictEqual(captured, [replacement, replacement, replacement, replacement]);
         assert.deepStrictEqual(restored, [replacement]);
       }).pipe(Effect.scoped, Effect.provide(historyLayer)),
   );

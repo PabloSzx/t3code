@@ -13,8 +13,11 @@ import { shellEnvironment } from "./shell";
 
 export function useAtomCommand<A, E, W>(
   command: AtomCommand<W, A, E>,
-  options?: string | AtomCommandOptions,
-): (value: W) => Promise<AtomCommandResult<A, E | WorkspaceUnavailableError>> {
+  options?: string | Omit<AtomCommandOptions, "signal">,
+): (
+  value: W,
+  call?: Pick<AtomCommandOptions, "signal">,
+) => Promise<AtomCommandResult<A, E | WorkspaceUnavailableError>> {
   const registry = useContext(RegistryContext);
   const source = useContext(WorkspaceContext);
   const availability = useWorkspaceAvailability();
@@ -22,7 +25,7 @@ export function useAtomCommand<A, E, W>(
   const reportFailure = typeof options === "string" ? true : (options?.reportFailure ?? true);
   const reportDefect = typeof options === "string" ? true : (options?.reportDefect ?? true);
 
-  return (value: W) => {
+  return (value, call) => {
     const scoped =
       command.rpcTag === WS_METHODS.workspaceOpenEditor
         ? command
@@ -57,6 +60,11 @@ export function useAtomCommand<A, E, W>(
               });
             },
           };
-    return runAtomCommand(registry, scoped, value, { label, reportFailure, reportDefect });
+    return runAtomCommand(registry, scoped, value, {
+      label,
+      reportFailure,
+      reportDefect,
+      ...call,
+    });
   };
 }

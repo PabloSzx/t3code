@@ -1,10 +1,15 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { msg } from "gt-react";
 import { useContext } from "react";
 import { useScopedWorkspaceQuery } from "../workspaceContext";
-import { revisionedQuery } from "./revisionedQuery";
+import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
+
+import { m, type MessageResolver } from "../i18n/messages";
 
 const EMPTY_ASYNC_RESULT_ATOM = Atom.make(AsyncResult.initial<never, never>(false)).pipe(
   Atom.withLabel("web-environment-query:empty"),
@@ -20,11 +25,15 @@ export interface EnvironmentQueryView<A, E = unknown> {
   readonly refresh: () => void;
 }
 
-export function formatEnvironmentQueryError(cause: Cause.Cause<unknown>): string {
+export function formatEnvironmentQueryError(
+  cause: Cause.Cause<unknown>,
+  resolve: MessageResolver = m,
+): string {
   const error = Cause.squash(cause);
-  return error instanceof Error && error.message.trim().length > 0
-    ? error.message
-    : "The environment request failed.";
+  return (
+    (error instanceof Error ? errorDisplayMessage(error, resolve) : null) ??
+    resolve(msg("The environment request failed."))
+  );
 }
 
 function queryUpdatedAt(result: AsyncResult.AsyncResult<unknown, unknown>): number {
@@ -35,20 +44,32 @@ function queryUpdatedAt(result: AsyncResult.AsyncResult<unknown, unknown>): numb
       : 0;
 }
 
-/** `revision` (a workspace mutation id) wraps the workspace-scoped atom, so a new one refetches it. */
+/**
+ * `revision` (a workspace mutation id) and `detail` wrap the workspace-scoped atom, so a new one
+ * refetches it; see `revisionedQuery`.
+ */
 export function useEnvironmentQuery<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
-  revision?: string | null,
+  resolve: MessageResolver = m,
+  {
+    revision,
+    detail,
+  }: {
+    readonly revision?: string | null | undefined;
+    readonly detail?: string | undefined;
+  } = {},
 ): EnvironmentQueryView<A, E> {
   const scopedAtom = useScopedWorkspaceQuery(atom);
   const selectedAtom =
-    scopedAtom === null ? EMPTY_ASYNC_RESULT_ATOM : revisionedQuery(scopedAtom, revision);
+    scopedAtom === null
+      ? EMPTY_ASYNC_RESULT_ATOM
+      : revisionedQuery(scopedAtom, revision, detail === undefined ? {} : { detail });
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
   return {
     data: AsyncResult.getOrElse(result, () => null),
     dataUpdatedAt: queryUpdatedAt(result),
-    error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause) : null,
+    error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
     failure:
       result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
     isPending: atom !== null && result.waiting,
@@ -64,6 +85,33 @@ export function useEnvironmentQuerySelector<A, E, B>(
 ): B {
   const scopedAtom = useScopedWorkspaceQuery(atom);
   return useAtomValue(scopedAtom ?? EMPTY_ASYNC_RESULT_ATOM, select);
+}
+
+const queryDataAtoms = new WeakMap<object, Atom.Atom<unknown>>();
+
+/**
+ * A query's data compared by value, so it holds through a refetch's `waiting` and `timestamp`
+ * changes and through a refetch that brings the same data back. For small results: comparing
+ * walks the whole value.
+ */
+export function environmentQueryDataAtom<A, E>(
+  query: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+): Atom.Atom<A | null> {
+  let atom = queryDataAtoms.get(query) as Atom.Atom<A | null> | undefined;
+  if (atom === undefined) {
+    atom = Atom.map(query, (result): A | null => AsyncResult.getOrElse(result, () => null)).pipe(
+      Atom.withEquality<A | null>(Equal.equals),
+    );
+    queryDataAtoms.set(query, atom);
+  }
+  return atom;
+}
+
+/** Reads `environmentQueryDataAtom`: a reader of the data alone renders only when it changes. */
+export function useEnvironmentQueryData<A, E>(
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
+): A | null {
+  return useAtomValue(environmentQueryDataAtom<A, E>(atom ?? EMPTY_ASYNC_RESULT_ATOM));
 }
 
 type QueryResultAtom = Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>;

@@ -169,7 +169,6 @@ it.effect.each([
           }),
         ),
       ),
-      Effect.scoped,
     );
   },
 );

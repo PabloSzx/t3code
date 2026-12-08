@@ -9,6 +9,7 @@ import {
   type WorkspaceReservation,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type {
   AtomCommandResult,
@@ -23,7 +24,7 @@ import {
 } from "./runtime.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 
-export interface ThreadWorkspaceCommandOptions<W, A, E> {
+export interface ThreadWorkspaceCommandOptions<W, A, E, PrepareError, CompleteError> {
   readonly target: W;
   readonly source: {
     readonly environmentId: EnvironmentId;
@@ -37,9 +38,9 @@ export interface ThreadWorkspaceCommandOptions<W, A, E> {
    */
   readonly mode: "activate" | "captured";
   readonly binding?: AtomCommandWorkspaceBinding<W>;
-  readonly run: (target: W) => Promise<AtomCommandResult<A, E>>;
-  readonly prepare: () => Promise<AtomCommandResult<WorkspaceReservation, unknown>>;
-  readonly complete: (reservationId: string) => Promise<unknown>;
+  readonly run: (target: W) => Effect.Effect<A, E>;
+  readonly prepare: () => Effect.Effect<WorkspaceReservation, PrepareError>;
+  readonly complete: (reservationId: string) => Effect.Effect<unknown, CompleteError>;
 }
 
 function defaultBinding<W>(target: W): AtomCommandWorkspaceBinding<W> | null {
@@ -58,57 +59,60 @@ function defaultBinding<W>(target: W): AtomCommandWorkspaceBinding<W> | null {
   };
 }
 
-const unavailableResult = <A>(cause?: unknown) =>
-  AsyncResult.failure<A, WorkspaceUnavailableError>(
-    Cause.fail(
-      new WorkspaceUnavailableError({
-        reason: "unavailable",
-        ...(cause === undefined ? {} : { cause }),
-      }),
-    ),
-  );
+const unavailable = (cause?: unknown) =>
+  new WorkspaceUnavailableError({
+    reason: "unavailable",
+    ...(cause === undefined ? {} : { cause }),
+  });
 
-export async function runThreadWorkspaceCommand<W, A, E>(
-  options: ThreadWorkspaceCommandOptions<W, A, E>,
-): Promise<AtomCommandResult<A, E | WorkspaceUnavailableError>> {
-  const { target, source, availability } = options;
-  if (source === null) return options.run(target);
-  const explicit = options.binding;
-  const binding = explicit ?? defaultBinding(target);
-  if (binding === null || binding.environmentId !== source.environmentId)
-    return options.run(target);
-  const attach = (context: WorkspaceOperationContext, cwd: string): W => {
-    if (explicit !== undefined) {
-      const rebased =
-        binding.cwd === null
-          ? cwd
-          : (rebaseWorkspaceInput({ input: { cwd: binding.cwd }, from: source.root, to: cwd })
-              .cwd as string);
-      return explicit.bind(target, { context, cwd: rebased }) as W;
+export const runThreadWorkspaceCommand = <W, A, E, PrepareError, CompleteError>(
+  options: ThreadWorkspaceCommandOptions<W, A, E, PrepareError, CompleteError>,
+): Effect.Effect<A, E | WorkspaceUnavailableError> =>
+  Effect.suspend((): Effect.Effect<A, E | WorkspaceUnavailableError> => {
+    const { target, source, availability } = options;
+    if (source === null) return options.run(target);
+    const explicit = options.binding;
+    const binding = explicit ?? defaultBinding(target);
+    if (binding === null || binding.environmentId !== source.environmentId)
+      return options.run(target);
+    const attach = (context: WorkspaceOperationContext, cwd: string): W => {
+      if (explicit !== undefined) {
+        const rebased =
+          binding.cwd === null
+            ? cwd
+            : (rebaseWorkspaceInput({ input: { cwd: binding.cwd }, from: source.root, to: cwd })
+                .cwd as string);
+        return explicit.bind(target, { context, cwd: rebased }) as W;
+      }
+      const request = target as EnvironmentRpcTarget<unknown>;
+      return {
+        ...target,
+        input: rebaseWorkspaceInput({ input: request.input, from: source.root, to: cwd }),
+        workspace: context,
+      } as W;
+    };
+    // A workspace that is native or still active needs no allocation, so it uses its current
+    // generation and keeps the action's own authorization; only a returned one needs prepare.
+    if (availability?.state === "native" || availability?.state === "active") {
+      if (availability.cwd == null) return Effect.fail(unavailable());
+      return options.run(attach(availability.context, availability.cwd));
     }
-    const request = target as EnvironmentRpcTarget<unknown>;
-    return {
-      ...target,
-      input: rebaseWorkspaceInput({ input: request.input, from: source.root, to: cwd }),
-      workspace: context,
-    } as W;
-  };
-  // A workspace that is native or still active needs no allocation, so it uses its current
-  // generation and keeps the action's own authorization; only a returned one needs prepare.
-  if (availability?.state === "native" || availability?.state === "active") {
-    if (availability.cwd == null) return unavailableResult();
-    return options.run(attach(availability.context, availability.cwd));
-  }
-  if (options.mode === "captured") return unavailableResult();
-  const prepared = await options.prepare();
-  if (!AsyncResult.isSuccess(prepared)) return unavailableResult(Cause.squash(prepared.cause));
-  const { workspace, reservationId } = prepared.value;
-  try {
-    return await options.run(attach(workspace.context, workspace.cwd));
-  } finally {
-    if (reservationId !== null) await options.complete(reservationId);
-  }
-}
+    if (options.mode === "captured") return Effect.fail(unavailable());
+    return options.prepare().pipe(
+      Effect.catchCause((cause) => Effect.fail(unavailable(Cause.squash(cause)))),
+      Effect.flatMap(({ workspace, reservationId }) =>
+        options
+          .run(attach(workspace.context, workspace.cwd))
+          .pipe(
+            Effect.ensuring(
+              reservationId === null
+                ? Effect.void
+                : options.complete(reservationId).pipe(Effect.exit, Effect.asVoid),
+            ),
+          ),
+      ),
+    );
+  });
 
 export interface WorkspaceEditorHandoffOptions<E> {
   readonly run: () => Promise<AtomCommandResult<WorkspaceEditorResult, E>>;

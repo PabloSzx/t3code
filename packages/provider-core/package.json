@@ -23,6 +23,10 @@
       "types": "./src/server/providerStderr.ts",
       "import": "./src/server/providerStderr.ts"
     },
+    "./server/compatibility": {
+      "types": "./src/server/compatibility.ts",
+      "import": "./src/server/compatibility.ts"
+    },
     "./server/auth": {
       "types": "./src/server/auth.ts",
       "import": "./src/server/auth.ts"

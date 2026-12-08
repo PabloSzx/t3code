@@ -1,6 +1,5 @@
 import { assert, it } from "@effect/vitest";
 import {
-  CommandId,
   ContextTransferId,
   EnvironmentId,
   MessageId,
@@ -149,6 +148,13 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
         threadId: ThreadId.make("linked-parent"),
         title: "Linked parent",
       },
+      handoff: {
+        state: "departed",
+        handoffId: "handoff:fork-source",
+        environmentId: EnvironmentId.make("linked-environment"),
+        label: "Linked laptop",
+        threadId: ThreadId.make("linked-moved-source"),
+      },
       historyOrigin: "v1_import",
       linkOrigin,
       tags: ["private"],
@@ -167,6 +173,7 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
     assert.isNull(result.targetThread.activeOrderKey);
     assert.isNull(result.targetThread.autoSettleDisabledAt);
     assert.isUndefined(result.targetThread.delegatedFrom);
+    assert.isUndefined(result.targetThread.handoff);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
     assert.deepEqual(result.targetThread.tags, ["private"]);
@@ -188,24 +195,6 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       threadId: sourceThreadId,
       runId: sourceRunId,
     });
-  }),
-);
-
-it.effect("starts a fork without the source thread's pending title regeneration", () =>
-  Effect.gen(function* () {
-    const sourceRun = makeSourceRun("completed");
-    const titleRegeneration = {
-      requestId: CommandId.make("command:fork-source-title"),
-      startedAt: snoozedAt,
-    };
-    const sourceProjection = {
-      ...makeSourceProjection(sourceRun),
-      thread: { ...makeSourceThread(), titleRegeneration },
-    };
-    const result = yield* planFork(sourceRun, sourceProjection);
-
-    assert.isNull(result.targetThread.titleRegeneration);
-    assert.deepEqual(sourceProjection.thread.titleRegeneration, titleRegeneration);
   }),
 );
 

@@ -3,13 +3,15 @@ import {
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
+import { msg } from "gt-react";
 import { useEffect } from "react";
 
 import { usePreferredEditor } from "../../editorPreferences";
 import { editorLabelForPlatform } from "../../editorLabels";
 import { isOpenFavoriteEditorShortcut } from "../../keybindings";
+import { m } from "../../i18n/messages";
 import { announce } from "../../lib/announce";
-import { useRemoteOpenState, useRemoteCapableEditors } from "../../remoteOpen";
+import { useRemoteCapableEditors, useRemoteOpenState } from "../../remoteOpen";
 import { useWorkspaceEditorAction } from "../../workspaceEditor";
 import { registerCommands } from "../../shortcuts/dispatcher";
 
@@ -53,9 +55,10 @@ export function useOpenFavoriteEditorShortcut({
 }) {
   const openInEditorMutation = useWorkspaceEditorAction(environmentId, { isFile: false });
   const remote = useRemoteOpenState(environmentId);
-  const remoteEditors = useRemoteCapableEditors();
+  const remoteCapableEditors = useRemoteCapableEditors();
+  // Matches the picker: remote editors run on the viewing machine.
   const [preferredEditor] = usePreferredEditor(
-    remote.mode === "local-exec" ? availableEditors : remoteEditors,
+    remote.mode === "local-exec" ? availableEditors : remoteCapableEditors,
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a window keydown listener for the open-in-editor shortcut while enabled
@@ -79,7 +82,7 @@ export function useOpenFavoriteEditorShortcut({
           editor: preferredEditor,
         },
       }).then((result) => {
-        if (result._tag === "Success") announce(`Opened in ${label}`);
+        if (result._tag === "Success") announce(m(msg`Opened in ${{ editor: label }}`));
       });
     };
     window.addEventListener("keydown", handler);

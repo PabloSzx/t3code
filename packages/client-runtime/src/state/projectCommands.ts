@@ -1,3 +1,5 @@
+import { msg } from "gt-i18n";
+import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import {
   type EnvironmentId,
   type ThreadId,
@@ -39,11 +41,17 @@ export type {
   UpdateProjectInput,
 } from "../operations/commands.ts";
 
-export interface OptimisticProjectFile {
+export type OptimisticProjectFile = {
   readonly data: ProjectReadFileResult;
-  readonly confirmedAgainst: object | null | undefined;
   readonly workspace?: WorkspaceOperationContext;
-}
+} & (
+  | { readonly saved: false }
+  | {
+      readonly saved: true;
+      /** Only this query's next successful answer can replace the saved contents. */
+      readonly confirmingQuery: Atom.Atom<unknown>;
+    }
+);
 
 export interface OptimisticProjectFileTarget {
   readonly environmentId: EnvironmentId;
@@ -74,7 +82,13 @@ export class ScratchProjectNotLoadedError extends Schema.TaggedError<ScratchProj
   { projectId: ProjectId },
 ) {
   override get message(): string {
-    return "The folder for threads without a project has not reached this device yet. Try again.";
+    return markedTextEnglish(this.i18nMessage);
+  }
+
+  get i18nMessage(): MarkedText {
+    return [
+      msg("The folder for threads without a project has not reached this device yet. Try again."),
+    ];
   }
 }
 
@@ -92,6 +106,37 @@ export function createProjectEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:projects:optimistic-file:${key}`),
     ),
   );
+  const readFile = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:projects:read-file",
+    tag: WS_METHODS.projectsReadFile,
+    // A file can change outside this client, so reopening it reads it again. The idle TTL only
+    // keeps the last contents on screen while that read runs.
+    staleTimeMs: 0,
+    idleTtlMs: 5 * 60_000,
+    onAnswer: (target, _value, registry): Effect.Effect<void> =>
+      Effect.sync(() => {
+        const file = { environmentId: target.environmentId, ...target.input };
+        // A read bound to a thread's workspace also answers that thread's draft.
+        const keys = [
+          optimisticProjectFileKey(file),
+          ...(target.workspace === undefined
+            ? []
+            : [optimisticProjectFileKey({ ...file, threadId: target.workspace.threadId })]),
+        ];
+        const query = readFile(target);
+        for (const key of keys) {
+          const atom = optimisticFileFamily(key);
+          const overlay = registry.get(atom);
+          if (overlay?.saved && overlay.confirmingQuery === query) registry.set(atom, null);
+        }
+      }),
+    execute: (input) =>
+      fileMetadata.seedAfterRead(request(WS_METHODS.projectsReadFile, input), (result, isCurrent) =>
+        result.exists === false
+          ? Effect.void
+          : fileMetadata.rememberFile(input.cwd, result, isCurrent),
+      ),
+  });
   const projectConcurrency = {
     mode: "serial" as const,
     key: ({ environmentId, input }: { environmentId: string; input: { projectId: string } }) =>
@@ -139,20 +184,7 @@ export function createProjectEnvironmentAtoms<R, E>(
       tag: WS_METHODS.projectsListIgnoredFiles,
       staleTimeMs: 15_000,
     }),
-    readFile: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:projects:read-file",
-      tag: WS_METHODS.projectsReadFile,
-      staleTimeMs: 30_000,
-      idleTtlMs: 5 * 60_000,
-      execute: (input) =>
-        fileMetadata.seedAfterRead(
-          request(WS_METHODS.projectsReadFile, input),
-          (result, isCurrent) =>
-            result.exists === false
-              ? Effect.void
-              : fileMetadata.rememberFile(input.cwd, result, isCurrent),
-        ),
-    }),
+    readFile,
     optimisticFile: (target: OptimisticProjectFileTarget) =>
       optimisticFileFamily(optimisticProjectFileKey(target)),
     create: createEnvironmentCommand(runtime, {
@@ -206,6 +238,15 @@ export function createProjectEnvironmentAtoms<R, E>(
       tag: WS_METHODS.projectsCreateNew,
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
+    moveThreadWorkspace: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:threads:move-workspace",
+      tag: WS_METHODS.threadsMoveWorkspace,
+      scheduler: projectScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => `${environmentId}:${input.threadId}`,
+      },
     }),
     createFromThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:projects:create-from-thread",

@@ -26,6 +26,8 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as WorktreeBranchReconciliation from "../workspace/WorktreeBranchReconciliation.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -192,6 +194,7 @@ const prepare = Effect.fn("test.prepareWorktreeReconciliation")(function* ({
                 }),
             }),
             Layer.mock(GitWorkflow.GitWorkflowService)({}),
+            Layer.mock(TaskFolders.TaskFolders)({}),
             Layer.mock(Setup.ProjectSetupScriptRunner)({}),
             Layer.mock(Broadcaster.VcsStatusBroadcaster)({}),
           ),
@@ -223,15 +226,28 @@ const prepare = Effect.fn("test.prepareWorktreeReconciliation")(function* ({
 });
 
 const retirementCleanup = Effect.fn("test.retirementCleanup")(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
   const context = yield* Layer.build(
     StorageCleanup.layer.pipe(
       Layer.provide(GitVcsDriver.layer),
       Layer.provide(
         Layer.mergeAll(
           Layer.mock(GitManager.GitManager)({ invalidateStatus: () => Effect.void }),
+          Layer.mock(GitWorkflow.GitWorkflowService)({}),
           Layer.mock(TerminalManager.TerminalManager)({
+            listMetadata: Effect.succeed([]),
             subscribeMetadata: () => Effect.succeed(() => {}),
           }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            dispatch: orchestrator.dispatch,
+            getShellSnapshot: orchestrator.getShellSnapshot,
+          }),
+          Layer.mock(PendingSettleScripts.PendingSettleScripts)({
+            has: () => false,
+            track: () => (effect) => effect,
+            unstarted: [],
+          }),
+          Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
         ),
       ),
     ),

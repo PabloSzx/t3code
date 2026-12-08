@@ -29,6 +29,22 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { fixture, testLayer } from "./vcs/TreehouseWorktrees.testkit.ts";
+import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
+import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import * as TaskFolders from "./workspace/TaskFolders.ts";
+
+// Ports these fixtures never reach: no checkout belongs to a task folder or awaits a settle script.
+const idleCleanupPorts = Layer.mergeAll(
+  Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+  Layer.mock(PendingSettleScripts.PendingSettleScripts)({
+    has: () => false,
+    track: () => (effect) => effect,
+    unstarted: [],
+  }),
+  Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
+  Layer.mock(ThreadManagement.ThreadManagementService)({}),
+);
 
 const decodeSettingsPatch = Schema.decodeUnknownEffect(ServerSettingsPatch);
 
@@ -63,9 +79,11 @@ const makeCleanupPorts = (input: {
       dispatch: () => Effect.succeed({ sequence: 2 } as never),
     }),
     Layer.mock(TerminalManager.TerminalManager)({
+      listMetadata: Effect.succeed([]),
       subscribeMetadata: () => Effect.succeed(() => {}),
       close: () => Effect.void,
     }),
+    idleCleanupPorts,
   );
 };
 
@@ -163,8 +181,10 @@ it.effect("does not reclaim an external lease using the retired acquisition-age 
       Layer.mock(ProjectStore.ProjectStoreV2)({ listShells: () => Effect.succeed([]) }),
       Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.empty }),
       Layer.mock(TerminalManager.TerminalManager)({
+        listMetadata: Effect.succeed([]),
         subscribeMetadata: () => Effect.succeed(() => {}),
       }),
+      idleCleanupPorts,
     );
     const context = yield* Layer.build(StorageCleanup.layer.pipe(Layer.provide(ports))).pipe(
       Effect.provideService(ServerActivation, Effect.never),

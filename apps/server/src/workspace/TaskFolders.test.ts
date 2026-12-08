@@ -31,11 +31,17 @@ import {
 
 const threadId = ThreadId.make("thread:task-folders");
 
-const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =>
-  layerTaskFoldersWithGit(state, policy).pipe(
+const layerFor = (
+  state: TaskFoldersTestState,
+  options: {
+    readonly policy?: ManagedPolicyDocument;
+    readonly driverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
+  } = {},
+) =>
+  layerTaskFoldersWithGit(state, options.policy).pipe(
     Layer.provideMerge(
       GitVcsDriver.layer.pipe(
-        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(ServerSettings.layerTest(options.driverSettings)),
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-task-folders-" })),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
@@ -102,8 +108,46 @@ const withState = <A, E>(
   policy?: ManagedPolicyDocument,
 ) => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
-  return test(state).pipe(Effect.provide(layerFor(state, policy)), Effect.scoped);
+  return test(state).pipe(
+    Effect.provide(layerFor(state, policy === undefined ? {} : { policy })),
+    Effect.scoped,
+  );
 };
+
+it.live(
+  "lays out a wrapper's repositories as native worktrees while Treehouse allocates threads",
+  () => {
+    const state: TaskFoldersTestState = {
+      workspaceRoot: "/unset",
+      trackedFolders: [],
+      thread: null,
+    };
+    return Effect.gen(function* () {
+      const { path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      const web = yield* repository("shop/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+
+      // The configured allocator does not exist, so any Treehouse call would fail the layout.
+      const { taskFolder } = yield* create("feature", [{ path: api }, { path: web }]);
+      for (const { worktreePath } of taskFolder.repositories) {
+        assert.equal(yield* run(worktreePath, "symbolic-ref", "--short", "HEAD"), "feature");
+      }
+    }).pipe(
+      Effect.provide(
+        layerFor(state, {
+          driverSettings: {
+            treehouseWorktreesEnabled: true,
+            treehouseBinaryPath: "/nonexistent/treehouse",
+          },
+        }),
+      ),
+      Effect.scoped,
+    );
+  },
+);
 
 it.live("lays a plain wrapper out as links around its repositories' worktrees", () =>
   withState((state) =>

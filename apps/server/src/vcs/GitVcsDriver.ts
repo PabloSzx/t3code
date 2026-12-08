@@ -178,6 +178,11 @@ export interface CreateWorktreeOptions {
   /** Clone the checkout from the macOS worktree checkout cache. */
   readonly fastCheckout?: boolean;
   /**
+   * Create a plain Git worktree at the explicit `path` even when Treehouse allocates this
+   * environment's worktrees. Task folders lay out their own repository checkouts.
+   */
+  readonly nativeWorktree?: boolean;
+  /**
    * The caller writes the index right away, so finish the index refresh before returning instead
    * of swapping it in later under index.lock.
    */

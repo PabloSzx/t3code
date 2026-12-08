@@ -8790,6 +8790,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const targetBranch = input.newRefName ?? input.refName;
     const treehousePath = yield* treehouse.create(input, {
       preparationScope: options?.preparationScope ?? (yield* Effect.scope),
+      ...(options?.nativeWorktree === true ? { native: true } : {}),
     });
     const resolveWorktreePath = Effect.gen(function* () {
       if (treehousePath !== null) return treehousePath;

@@ -1114,13 +1114,16 @@ const make = Effect.gen(function* () {
     yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
     const start = yield* repositoryStart(repository.path, startFromOrigin, baseBranch);
     yield* git
-      .createWorktree({
-        cwd: repository.path,
-        refName: start.refName,
-        newRefName: branch,
-        baseRefName: start.baseRefName,
-        path: worktreePath,
-      })
+      .createWorktree(
+        {
+          cwd: repository.path,
+          refName: start.refName,
+          newRefName: branch,
+          baseRefName: start.baseRefName,
+          path: worktreePath,
+        },
+        { nativeWorktree: true },
+      )
       .pipe(
         Effect.onExit(recordBranch),
         // Git keeps a worktree whose post-checkout hook failed. Remove that one by its path: the
@@ -1306,7 +1309,10 @@ const make = Effect.gen(function* () {
                 baseRefName: input.projectStart.baseRefName,
                 path: empty.projectPath,
               },
-              input.projectProgress === undefined ? {} : { progress: input.projectProgress },
+              {
+                nativeWorktree: true,
+                ...(input.projectProgress === undefined ? {} : { progress: input.projectProgress }),
+              },
             )
             .pipe(Effect.onExit(recordBranch(taskPlan.projectRoot)));
         } else {
@@ -1545,20 +1551,22 @@ const make = Effect.gen(function* () {
           yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
           if (existing) {
             // The thread's branch is already there, so it is checked out, not started again.
-            yield* git.createWorktree({
-              cwd: repositoryPath,
-              refName: branch,
-              path: worktreePath,
-            });
+            yield* git.createWorktree(
+              { cwd: repositoryPath, refName: branch, path: worktreePath },
+              { nativeWorktree: true },
+            );
           } else {
             const start = yield* repositoryStart(repositoryPath, startFromOrigin);
-            yield* git.createWorktree({
-              cwd: repositoryPath,
-              refName: start.refName,
-              newRefName: branch,
-              baseRefName: start.baseRefName,
-              path: worktreePath,
-            });
+            yield* git.createWorktree(
+              {
+                cwd: repositoryPath,
+                refName: start.refName,
+                newRefName: branch,
+                baseRefName: start.baseRefName,
+                path: worktreePath,
+              },
+              { nativeWorktree: true },
+            );
           }
         }).pipe(
           // Git keeps a worktree whose post-checkout hook failed; nothing records it, so it goes.

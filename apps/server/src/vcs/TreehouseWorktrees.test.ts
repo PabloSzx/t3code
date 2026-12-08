@@ -255,6 +255,30 @@ describe("Treehouse worktrees", () => {
       }).pipe(provide),
   );
   it.live(
+    "creates task-folder checkouts as native worktrees at their explicit paths while Treehouse allocates threads",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const taskCheckout = f.path.join(f.root, "task-folders", "thread", "repo");
+        const request = {
+          cwd: f.cwd,
+          refName: "main",
+          newRefName: "task-branch",
+          path: taskCheckout,
+        };
+        const refused = yield* f.driver.createWorktree(request).pipe(Effect.flip);
+        assert.include(refused.detail, "Treehouse chooses the pool path");
+        const created = yield* f.driver.createWorktree(request, { nativeWorktree: true });
+        assert.strictEqual(created.worktree.path, taskCheckout);
+        assert.strictEqual(
+          yield* f.git({ cwd: taskCheckout, args: ["branch", "--show-current"] }),
+          "task-branch",
+        );
+        assert.isFalse(yield* f.fs.exists(f.path.join(f.root, "calls")));
+        assert.isFalse(yield* f.fs.exists(f.path.join(f.root, "pool")));
+      }).pipe(provide),
+  );
+  it.live(
     "applies host enablement to unrelated repositories without repository configuration",
     () =>
       Effect.gen(function* () {

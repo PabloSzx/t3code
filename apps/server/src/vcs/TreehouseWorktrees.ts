@@ -35,6 +35,8 @@ import {
 
 export interface TreehouseCreateOptions {
   readonly preparationScope: Scope.Scope;
+  /** The caller owns this explicit checkout's location, such as a task-folder repository. */
+  readonly native?: boolean;
 }
 
 export interface TreehouseIdleReturnOptions {
@@ -181,6 +183,7 @@ const make = Effect.gen(function* () {
       }
       const current = yield* settings.getSettings;
       if (options.resume === undefined && !current.treehouseWorktreesEnabled) return null;
+      if (input.path != null && options.native === true) return null;
       if (input.path != null)
         return yield* new GitCommandError({
           operation: "TreehouseWorktrees.create",

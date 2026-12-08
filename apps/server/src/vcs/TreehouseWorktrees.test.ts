@@ -34,6 +34,7 @@ import * as Path from "effect/Path";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as WorkspaceAccess from "../workspace/WorkspaceAccess.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
@@ -251,6 +252,30 @@ describe("Treehouse worktrees", () => {
           yield* f.git({ args: ["rev-parse", "refs/heads/native-branch"] }),
           f.baseSha,
         );
+      }).pipe(provide),
+  );
+  it.live(
+    "creates task-folder checkouts as native worktrees at their explicit paths while Treehouse allocates threads",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const taskCheckout = f.path.join(f.root, "task-folders", "thread", "repo");
+        const request = {
+          cwd: f.cwd,
+          refName: "main",
+          newRefName: "task-branch",
+          path: taskCheckout,
+        };
+        const refused = yield* f.driver.createWorktree(request).pipe(Effect.flip);
+        assert.include(refused.detail, "Treehouse chooses the pool path");
+        const created = yield* f.driver.createWorktree(request, { nativeWorktree: true });
+        assert.strictEqual(created.worktree.path, taskCheckout);
+        assert.strictEqual(
+          yield* f.git({ cwd: taskCheckout, args: ["branch", "--show-current"] }),
+          "task-branch",
+        );
+        assert.isFalse(yield* f.fs.exists(f.path.join(f.root, "calls")));
+        assert.isFalse(yield* f.fs.exists(f.path.join(f.root, "pool")));
       }).pipe(provide),
   );
   it.live(
@@ -2007,6 +2032,7 @@ process.exit(1);
           scopes[2]!.cwd,
         );
         const captured: string[] = [];
+        const capturedRefs = new Set<string>();
         const restored: string[] = [];
         const checkpoints = yield* CheckpointService.CheckpointServiceV2.pipe(
           Effect.provide(
@@ -2014,18 +2040,23 @@ process.exit(1);
               Layer.provide(
                 Layer.mergeAll(
                   IdAllocator.layer,
+                  Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
                   Layer.mock(CheckpointStore.CheckpointStore)({
                     isGitRepository: () => Effect.succeed(true),
-                    hasCheckpointRef: () => Effect.succeed(false),
+                    hasCheckpointRef: (input) =>
+                      Effect.succeed(capturedRefs.has(input.checkpointRef)),
                     captureCheckpoint: (input) =>
                       Effect.sync(() => {
                         captured.push(input.cwd);
+                        capturedRefs.add(input.checkpointRef);
+                        return null;
                       }),
                     restoreCheckpoint: (input) =>
                       Effect.sync(() => {
                         restored.push(input.cwd);
                         return true;
                       }),
+                    deleteCheckpointRefs: () => Effect.void,
                   }),
                 ),
               ),
@@ -2050,8 +2081,12 @@ process.exit(1);
           appRunOrdinal: 0,
           capturedAt: now,
         });
-        yield* checkpoints.restore({ scope: historical, checkpoint: historicalCheckpoint });
-        assert.deepStrictEqual(captured, [replacement, replacement, replacement]);
+        yield* checkpoints.restore({
+          targets: [{ scope: historical, checkpoint: historicalCheckpoint }],
+          scopes: [historical],
+        });
+        // Baseline, two turn captures and the rewind's own snapshot of the folder.
+        assert.deepStrictEqual(captured, [replacement, replacement, replacement, replacement]);
         assert.deepStrictEqual(restored, [replacement]);
       }).pipe(Effect.scoped, Effect.provide(historyLayer)),
   );

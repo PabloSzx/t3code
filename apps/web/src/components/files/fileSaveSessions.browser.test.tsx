@@ -5,7 +5,6 @@ import {
   type WorkspaceAvailability,
   type AuthSessionState,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
 import { StrictMode, createRef, useImperativeHandle } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -18,18 +17,30 @@ const state = vi.hoisted(() => ({
   scope: null as ReturnType<typeof import("./projectFilesQueryState").useProjectFileScope> | null,
   availability: null as WorkspaceAvailability | null,
 }));
-vi.mock(import("~/state/projects"), () => ({
-  projectEnvironment: {
-    writeFile: { label: "recover file", workspaceMode: "captured", run: state.write },
-    writeFileFromEdit: { label: "edit file", workspaceMode: "activate", run: state.write },
-  } as never,
-}));
-vi.mock(import("~/state/shell"), () => ({
-  shellEnvironment: {
-    prepareWorkspaceAction: { run: state.prepare },
-    completeWorkspaceAction: { run: state.complete },
-  } as never,
-}));
+// Commands run as Effects; each mock resolves with its command's value.
+vi.mock(import("~/state/projects"), async () => {
+  const { promise } = await import("effect/Effect");
+  const write = (...args: Array<unknown>) => promise(async () => state.write(...args));
+  return {
+    projectEnvironment: {
+      writeFile: { label: "recover file", workspaceMode: "captured", run: write },
+      writeFileFromEdit: { label: "edit file", workspaceMode: "activate", run: write },
+    } as never,
+  };
+});
+vi.mock(import("~/state/shell"), async () => {
+  const { promise } = await import("effect/Effect");
+  return {
+    shellEnvironment: {
+      prepareWorkspaceAction: {
+        run: (...args: Array<unknown>) => promise(async () => state.prepare(...args)),
+      },
+      completeWorkspaceAction: {
+        run: (...args: Array<unknown>) => promise(async () => state.complete(...args)),
+      },
+    } as never,
+  };
+});
 vi.mock(import("~/workspaceContext"), async () => {
   const { createContext } = await import("react");
   return {
@@ -64,9 +75,9 @@ const target = {
 const threadId = ThreadId.make("save-session-thread");
 
 function setup() {
-  state.write.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.write.mockReset().mockResolvedValue(undefined);
   state.prepare.mockReset();
-  state.complete.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  state.complete.mockReset().mockResolvedValue(undefined);
   state.confirm.mockReset().mockReturnValue(true);
   state.unsaved = null;
   state.availability = {
@@ -113,7 +124,7 @@ describe("file save sessions in React", () => {
     state.write.mockImplementation(
       () =>
         new Promise((resolve) => {
-          finishWrite = () => resolve(AsyncResult.success(undefined));
+          finishWrite = () => resolve(undefined);
         }),
     );
     // The surfaces are bare save-session hosts and have no navigation.
@@ -139,12 +150,10 @@ describe("file save sessions in React", () => {
     state.unsaved = "recovered draft";
     state.availability = { state: "released", cwd: null };
     state.scope = { ...h.scope, workspace: undefined };
-    state.prepare.mockResolvedValue(
-      AsyncResult.success({
-        workspace: { cwd: "/resumed", context: { threadId, generation: "b".repeat(32) } },
-        reservationId: "reservation",
-      }),
-    );
+    state.prepare.mockResolvedValue({
+      workspace: { cwd: "/resumed", context: { threadId, generation: "b".repeat(32) } },
+      reservationId: "reservation",
+    });
     // The save hook needs workspace context but no route.
     using _timers = fakeTimers();
     await using _screen = await render(h.ui(), { router: false });
@@ -172,7 +181,7 @@ describe("file save sessions in React", () => {
     state.write.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          finishOldWrite = () => resolve(AsyncResult.success(undefined));
+          finishOldWrite = () => resolve(undefined);
         }),
     );
     // This drives hook lifetime and generation changes without navigation.

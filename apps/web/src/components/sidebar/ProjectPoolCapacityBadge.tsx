@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
+import { T, Var, useGT } from "gt-react";
 import { cn } from "~/lib/utils";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { serverEnvironment } from "../../state/server";
@@ -24,6 +25,7 @@ export function ProjectPoolCapacityBadge({ project, className }: ProjectPoolCapa
 }
 
 function PoolCapacity({ project, className }: ProjectPoolCapacityBadgeProps) {
+  const gt = useGT();
   const result = useAtomValue(
     vcsEnvironment.poolCapacity({
       environmentId: project.environmentId,
@@ -38,10 +40,10 @@ function PoolCapacity({ project, className }: ProjectPoolCapacityBadgeProps) {
       member.workspaceRoot === project.workspaceRoot,
   )?.environmentLabel;
   const description = capacity
-    ? `${capacity.leased} of ${capacity.max_trees} worktrees leased. ${capacity.unleased} unleased checkouts, not verified idle. ${capacity.unallocated} slots not yet allocated.`
+    ? gt`${{ leased: capacity.leased }} of ${{ max: capacity.max_trees }} worktrees leased. ${{ unleased: capacity.unleased }} unleased checkouts, not verified idle. ${{ unallocated: capacity.unallocated }} slots not yet allocated.`
     : AsyncResult.isFailure(result)
-      ? "Worktree capacity unavailable. Check the host's Treehouse CLI supports capacity --json."
-      : "Reading worktree capacity.";
+      ? gt`Worktree capacity unavailable. Check the host's Treehouse CLI supports ${{ command: "capacity --json" }}.`
+      : gt`Reading worktree capacity.`;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -65,7 +67,13 @@ function PoolCapacity({ project, className }: ProjectPoolCapacityBadgeProps) {
             {environment ? `${environment} · ` : ""}
             {project.workspaceRoot}
           </span>
-          {capacity ? <span className="text-xs opacity-75">Pool: {capacity.pool}</span> : null}
+          {capacity ? (
+            <span className="text-xs opacity-75">
+              <T>
+                Pool: <Var>{capacity.pool}</Var>
+              </T>
+            </span>
+          ) : null}
         </div>
       </TooltipPopup>
     </Tooltip>

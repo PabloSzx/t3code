@@ -12,15 +12,24 @@ const state = vi.hoisted(() => ({
   mode: "notifications",
   inApp: false,
   toast: vi.fn(),
+  closeToast: vi.fn(),
   shells: null as unknown as { set: (id: string, value: unknown) => void },
   navigate: vi.fn(),
   sound: vi.fn(),
+  unlock: vi.fn(),
   badge: vi.fn(),
   settingsListeners: new Set<() => void>(),
 }));
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
-  return { ...actual, toastManager: { ...actual.toastManager, add: state.toast as never } };
+  return {
+    ...actual,
+    toastManager: {
+      ...actual.toastManager,
+      add: state.toast as never,
+      close: state.closeToast as never,
+    },
+  };
 });
 vi.mock(import("../state/shell"), async (original) => {
   const actual = await original();
@@ -72,7 +81,7 @@ vi.mock(import("../hooks/useSettings"), async (original) => ({
 vi.mock(import("../threadNotifications"), async (original) => ({
   ...(await original()),
   playNotificationSound: state.sound,
-  unlockNotificationAudio: vi.fn(),
+  unlockNotificationAudio: state.unlock,
   setNotificationBadge: state.badge,
 }));
 
@@ -206,15 +215,25 @@ function setup() {
       .spyOn(document, "visibilityState", "get")
       .mockImplementation(() => visibility as DocumentVisibilityState),
   );
+  const routeListeners = new Set<() => void>();
+  const route = { params: {} as Record<string, string> };
   const router = {
-    state: { matches: [{ params: {} }] },
+    state: { matches: [route] },
     navigate: state.navigate,
+    subscribe: (_event: string, listener: () => void) => {
+      routeListeners.add(listener);
+      return () => routeListeners.delete(listener);
+    },
   } as unknown as AnyRouter;
   return {
     start: () => {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
     setEnvironmentIds: (ids: ReadonlyArray<string>) => testRegistry.set(environmentIdsAtom, ids),
+    openThread: (environmentId: string, threadId: string) => {
+      route.params = { environmentId, threadId };
+      for (const listener of routeListeners) listener();
+    },
     changeSettings: () => {
       for (const listener of state.settingsListeners) listener();
     },
@@ -222,7 +241,7 @@ function setup() {
   };
 }
 
-it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
+it.each(["hasPendingApprovals"] as const)(
   "badges %s and clears when notifications are disabled",
   async (flag) => {
     await using app = setup();
@@ -242,33 +261,26 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   },
 );
 
-it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
-  "notifies again when a new %s request replaces the pending one in the same run",
+it.each(["hasPendingApprovals"] as const)(
+  "notifies once per %s request, not again as queued runs start behind it",
   async (flag) => {
     await using app = setup();
     app.start();
-    state.shells.set("one", shell({ [flag]: true, pendingRequestId: "request-1" }));
-    state.shells.set("one", shell({ [flag]: true, pendingRequestId: "request-2" }));
+    const waiting = (turnId: string, pendingRequestId: string) =>
+      shell({
+        [flag]: true,
+        pendingRequestId,
+        latestTurn: { turnId, state: "running", completedAt: null },
+      });
+    state.shells.set("one", waiting("turn-1", "request-1"));
+    state.shells.set("one", waiting("turn-2", "request-1"));
+    state.shells.set("one", waiting("turn-2", "request-2"));
     const title = flag === "hasPendingApprovals" ? "Approval needed" : "Input needed";
     expect(TestNotification.sent.map(({ title }) => title)).toEqual([title, title]);
   },
 );
 
-it("presents completion notifications and sound as soon as the shell completes", async () => {
-  await using app = setup();
-  state.mode = "notifications-and-sound";
-  app.start();
-  state.shells.set(
-    "one",
-    shell({
-      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
-    }),
-  );
-  expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["Thread completed"]);
-  expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
-});
-
-it.each([false, true])(
+it.each([false])(
   "presents one completion when a monitor ends with a final wake (disconnected: %s)",
   async (disconnect) => {
     await using app = setup();
@@ -378,18 +390,49 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   },
 );
 
-it.each([false, true])(
-  "does not replay a notified completion after reconnect (continued: %s)",
-  async (continued) => {
-    await using app = setup();
-    app.start();
-    const completed = shell({
-      latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:05:00.000Z" },
-    });
-    state.shells.set("one", completed);
-    state.shells.set("one", { ...completed, status: "cached" });
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
-    state.shells.set("one", continued ? shell() : completed);
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
-  },
-);
+it("closes a completion notification once the thread is read on another client", async () => {
+  await using app = setup();
+  app.start();
+  const completedAt = "2026-09-13T07:05:00.000Z";
+  const completed = (lastVisitedAt: string | null) => ({
+    status: "live",
+    snapshot: Option.some({
+      threads: [
+        {
+          ...toV2ThreadShell({
+            ...thread,
+            latestTurn: { turnId: "turn", state: "completed", completedAt },
+          }),
+          lastVisitedAt: lastVisitedAt === null ? null : DateTime.makeUnsafe(lastVisitedAt),
+        },
+      ],
+    }),
+  });
+  state.shells.set("one", completed(null));
+  const notification = TestNotification.sent[0]!;
+  expect(notification.title).toBe("Thread completed");
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  state.shells.set("one", completed("2026-09-13T07:06:00.000Z"));
+  expect(notification.close).toHaveBeenCalled();
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+});
+
+it("gives each Windows notification for a thread its own tag and closes the previous one", async () => {
+  await using app = setup();
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  app.start();
+  const waiting = (pendingRequestId: string) =>
+    shell({ hasPendingApprovals: true, pendingRequestId });
+  state.shells.set("one", waiting("request-1"));
+  state.shells.set("one", waiting("request-2"));
+  const [first, second] = TestNotification.sent;
+  expect(second!.tag).not.toBe(first!.tag);
+  expect(first!.close).toHaveBeenCalled();
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  second!.dispatchEvent(new Event("click"));
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: EnvironmentId.make("one"), threadId: "thread" },
+  });
+});

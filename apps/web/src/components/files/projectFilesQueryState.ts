@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { msg } from "gt-react";
 import {
   type EnvironmentId,
   type ThreadId,
@@ -14,12 +16,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { m, type MessageResolver } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { projectEnvironment } from "~/state/projects";
 import { useProjectPathSearch } from "~/state/queries";
-import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
-import { revisionedQuery } from "~/state/revisionedQuery";
+import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
   useWorkspaceSource,
   useScopedWorkspaceQuery,
@@ -83,9 +85,7 @@ export function createProjectFileScope(options: ProjectFileScopeOptions) {
   const draft = () => appAtomRegistry.get(optimistic);
   const data = () => {
     const value = draft();
-    return value?.confirmedAgainst === undefined || sameGeneration(value?.workspace)
-      ? (value?.data ?? null)
-      : null;
+    return !value?.saved || sameGeneration(value.workspace) ? (value?.data ?? null) : null;
   };
   return {
     optimistic,
@@ -98,22 +98,18 @@ export function createProjectFileScope(options: ProjectFileScopeOptions) {
       Option.getOrUndefined(AsyncResult.value(appAtomRegistry.get(query())))?.contents,
     unsaved: () => {
       const value = draft();
-      return value?.confirmedAgainst === undefined && sameGeneration(value?.workspace)
-        ? (value?.data ?? null)
-        : null;
+      return value?.saved === false && sameGeneration(value.workspace) ? value.data : null;
     },
     requiresRetry: () => {
       const value = draft();
-      return (
-        value !== null && value.confirmedAgainst === undefined && !sameGeneration(value.workspace)
-      );
+      return value?.saved === false && !sameGeneration(value.workspace);
     },
     change: (contents: string) => {
       if (!unsavedFileMounts.has(optimistic))
         unsavedFileMounts.set(optimistic, appAtomRegistry.mount(optimistic));
       const captured = workspace ?? draft()?.workspace;
       appAtomRegistry.set(optimistic, {
-        confirmedAgainst: undefined,
+        saved: false,
         ...(captured === undefined ? {} : { workspace: captured }),
         data: {
           relativePath,
@@ -126,17 +122,9 @@ export function createProjectFileScope(options: ProjectFileScopeOptions) {
     confirm: (contents: string) => {
       const value = draft();
       if (value?.data.contents !== contents || !sameGeneration(value.workspace)) return false;
-      const confirmed = { ...value, confirmedAgainst: appAtomRegistry.get(query()) };
-      appAtomRegistry.set(optimistic, confirmed);
+      appAtomRegistry.set(optimistic, { ...value, saved: true, confirmingQuery: query() });
       releaseUnsavedFile(optimistic);
       appAtomRegistry.refresh(query());
-      void executeAtomQuery(appAtomRegistry, query(), {
-        reportDefect: false,
-        reportFailure: false,
-      }).then((result) => {
-        if (result._tag === "Success" && appAtomRegistry.get(optimistic) === confirmed)
-          appAtomRegistry.set(optimistic, null);
-      });
       return true;
     },
   };
@@ -227,7 +215,7 @@ export function setProjectFileQueryData(
     unsavedFileMounts.set(atom, appAtomRegistry.mount(atom));
   }
   appAtomRegistry.set(atom, {
-    confirmedAgainst: undefined,
+    saved: false,
     data: {
       relativePath,
       contents,
@@ -263,7 +251,7 @@ export function getUnsavedProjectFileQueryData(
   relativePath: string,
 ): ProjectReadFileResult | null {
   const optimistic = appAtomRegistry.get(optimisticFileAtom(environmentId, cwd, relativePath));
-  return optimistic?.confirmedAgainst === undefined ? (optimistic?.data ?? null) : null;
+  return !optimistic?.saved ? (optimistic?.data ?? null) : null;
 }
 
 export function confirmProjectFileQueryData(
@@ -277,21 +265,13 @@ export function confirmProjectFileQueryData(
   if (optimisticFile?.data.contents !== contents) return false;
 
   const queryAtom = getProjectFileQueryAtom(environmentId, cwd, relativePath);
-  const confirmed = {
+  appAtomRegistry.set(atom, {
     ...optimisticFile,
-    confirmedAgainst: appAtomRegistry.get(queryAtom),
-  };
-  appAtomRegistry.set(atom, confirmed);
+    saved: true,
+    confirmingQuery: queryAtom,
+  });
   releaseUnsavedFile(atom);
   appAtomRegistry.refresh(queryAtom);
-  void executeAtomQuery(appAtomRegistry, queryAtom, {
-    reportDefect: false,
-    reportFailure: false,
-  }).then((result) => {
-    if (result._tag === "Success" && appAtomRegistry.get(atom) === confirmed) {
-      appAtomRegistry.set(atom, null);
-    }
-  });
   return true;
 }
 
@@ -319,9 +299,9 @@ function failureCause<A>(result: AsyncResult.AsyncResult<A, unknown>): unknown {
   return result._tag === "Failure" ? Cause.squash(result.cause) : null;
 }
 
-function errorMessage(cause: unknown): string | null {
+function errorMessage(cause: unknown, resolve: MessageResolver): string | null {
   if (cause === null) return null;
-  return cause instanceof Error ? cause.message : "Workspace query failed.";
+  return thrownErrorMessage(cause, resolve) ?? resolve(msg("Workspace query failed."));
 }
 
 const isProjectReadFileError = Schema.is(ProjectReadFileError);
@@ -332,8 +312,9 @@ export function useProjectEntriesQuery(
   cwd: string,
   directoryPath?: string,
   revision?: string | null,
+  resolve: MessageResolver = m,
 ): ProjectQueryState<ProjectListEntriesResult> {
-  const fileAccess = useFilesystemReadAccess(environmentId);
+  const fileAccess = useFilesystemReadAccess(environmentId, resolve);
   const { canReadFiles } = fileAccess;
   const scoped = useScopedWorkspaceQuery(
     canReadFiles ? getProjectEntriesQueryAtom(environmentId, cwd, directoryPath) : null,
@@ -347,8 +328,8 @@ export function useProjectEntriesQuery(
     error: fileAccess.isPending
       ? null
       : canReadFiles
-        ? errorMessage(failureCause(result))
-        : (fileAccess.error ?? "This connection cannot read host files."),
+        ? errorMessage(failureCause(result), resolve)
+        : (fileAccess.error ?? resolve(msg("This connection cannot read host files."))),
     isPending: fileAccess.isPending || result.waiting,
     refresh,
   };
@@ -361,6 +342,7 @@ export function useProjectFilePickerQuery(
   query: string,
   limit: number,
   options?: { readonly imageOnly?: boolean },
+  resolve: MessageResolver = m,
 ) {
   const search = useProjectPathSearch(
     {
@@ -372,10 +354,12 @@ export function useProjectFilePickerQuery(
     },
     limit,
     { allowEmptyQuery: true },
+    resolve,
   );
 
   return {
-    entries: search.isPending ? [] : search.entries,
+    // Kept entries answer the earlier query, so pickers must not open one while this is pending.
+    entries: search.entries,
     error: search.error,
     isPending: search.isPending,
     matchedQuery: search.searchedQuery,
@@ -387,9 +371,10 @@ export function useProjectFileQuery(
   cwd: string,
   relativePath: string | null,
   enabled = true,
+  resolve: MessageResolver = m,
 ): ProjectFileQueryState {
   // Read media-like paths too; a failed read is how folders with those names are detected.
-  const fileAccess = useFilesystemReadAccess(environmentId);
+  const fileAccess = useFilesystemReadAccess(environmentId, resolve);
   const { canReadFiles } = fileAccess;
   const isQueryEnabled = enabled;
   const scope = useProjectFileScope({
@@ -419,11 +404,15 @@ export function useProjectFileQuery(
         ? null
         : canReadFiles
           ? isMissing && !optimisticFile
-            ? `'${relativePath}' does not exist.`
+            ? resolve(msg`'${{ path: relativePath }}' does not exist.`)
             : scope.requiresRetry()
-              ? "Unsaved text is retained from an inactive workspace. Resume and edit to retry saving."
-              : errorMessage(cause)
-          : (fileAccess.error ?? "This connection cannot read host files."),
+              ? resolve(
+                  msg(
+                    "Unsaved text is retained from an inactive workspace. Resume and edit to retry saving.",
+                  ),
+                )
+              : errorMessage(cause, resolve)
+          : (fileAccess.error ?? resolve(msg("This connection cannot read host files."))),
     isPending: isQueryEnabled && (fileAccess.isPending || result.waiting),
     readError,
     isNotFile,

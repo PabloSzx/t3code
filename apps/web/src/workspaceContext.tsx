@@ -1,7 +1,7 @@
 import { createContext, use, useContext } from "react";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId, WorkspaceAvailability } from "@t3tools/contracts";
-import { scopeWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, scopeWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
 import { resumeWorkspaceForAction } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Effect from "effect/Effect";
@@ -52,6 +52,8 @@ export function useScopedWorkspaceQuery<A, E>(
       });
 }
 
+const silent = { reportFailure: false, reportDefect: false };
+
 /** Returns a callback that resumes this view's returned workspace before an explicit action. */
 export function useResumeWorkspace() {
   const registry = useContext(RegistryContext);
@@ -73,14 +75,18 @@ export function useResumeWorkspace() {
               ).pipe(Effect.orElseSucceed(() => null)),
             ),
           prepare: () =>
-            shellEnvironment.prepareWorkspaceAction.run(registry, {
-              environmentId: source.environmentId,
-              input: { threadId: source.threadId },
-            }),
+            runAtomCommand(
+              registry,
+              shellEnvironment.prepareWorkspaceAction,
+              { environmentId: source.environmentId, input: { threadId: source.threadId } },
+              silent,
+            ),
           complete: (reservationId) =>
-            shellEnvironment.completeWorkspaceAction.run(registry, {
-              environmentId: source.environmentId,
-              input: { reservationId },
-            }),
+            runAtomCommand(
+              registry,
+              shellEnvironment.completeWorkspaceAction,
+              { environmentId: source.environmentId, input: { reservationId } },
+              silent,
+            ),
         });
 }

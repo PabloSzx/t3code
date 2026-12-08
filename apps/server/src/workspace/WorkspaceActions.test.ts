@@ -92,6 +92,7 @@ const fixture = Effect.fn("WorkspaceActionsTest.fixture")(function* () {
     bootstrap: unexpected,
     update: unexpected,
     delete: unexpected,
+    topologyRevision: Effect.succeed(0),
   });
   const launched: string[] = [];
   const layer = WorkspaceActions.layer.pipe(
@@ -104,6 +105,8 @@ const fixture = Effect.fn("WorkspaceActionsTest.fixture")(function* () {
           ExternalLauncher.ExternalLauncher.of({
             resolveAvailableEditors: () => Effect.succeed(["vscode"]),
             resolveFileManagerRevealKind: () => Effect.undefined,
+            resolveSettledAvailableEditors: () => Effect.succeed(["vscode"]),
+            resolveSettledFileManagerRevealKind: () => Effect.undefined,
             launchBrowser: () => Effect.die("Unexpected browser"),
             launchEditor: (input) =>
               Effect.sync(() => {

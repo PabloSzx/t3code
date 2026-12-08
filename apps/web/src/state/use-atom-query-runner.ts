@@ -13,8 +13,11 @@ import { useContext } from "react";
 
 export function useAtomQueryRunner<T, A, E>(
   family: (target: T) => Atom.Atom<AsyncResult.AsyncResult<A, E>>,
-  options?: string | AtomQueryOptions,
-): (target: T) => Promise<AtomCommandResult<A, E | WorkspaceUnavailableError>> {
+  options?: string | Omit<AtomQueryOptions, "signal">,
+): (
+  target: T,
+  call?: Pick<AtomQueryOptions, "signal">,
+) => Promise<AtomCommandResult<A, E | WorkspaceUnavailableError>> {
   const registry = useContext(RegistryContext);
   const source = useWorkspaceSource();
   const availability = useWorkspaceAvailability();
@@ -23,7 +26,7 @@ export function useAtomQueryRunner<T, A, E>(
   const reportDefect = typeof options === "string" ? true : (options?.reportDefect ?? true);
   const refresh = typeof options === "string" ? false : (options?.refresh ?? false);
 
-  return (target: T) => {
+  return (target, call) => {
     const original = family(target);
     const atom =
       source === null
@@ -44,6 +47,7 @@ export function useAtomQueryRunner<T, A, E>(
       reportFailure,
       reportDefect,
       refresh,
+      ...call,
     });
   };
 }

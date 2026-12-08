@@ -6,7 +6,7 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\
 
 /** Mentions can't contain spaces, so `:`, `/` and `-` split words, as in `@gpt:traex`. */
 function mentionSearchQueries(query: string): ReadonlyArray<string> {
-  const spaced = query.replace(/[:/]+/gu, " ").trim();
+  const spaced = query.toLowerCase().normalize("NFC").replace(/[:/]+/gu, " ").trim();
   const unhyphenated = spaced.replace(/-+/gu, " ").trim();
   // One letter would fill the menu with models and push files out of it.
   if (unhyphenated.replace(/\s+/gu, "").length < 2) return [];
@@ -22,9 +22,8 @@ export function rankComposerModelMentions<T>(
   for (const words of mentionSearchQueries(query)) {
     // Every word must start a word of the model's names. Fuzzy hits would push files out of the `@` menu.
     const tokens = words
-      .toLowerCase()
       .split(/\s+/u)
-      .map((token) => new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegExp(token)}`, "u"));
+      .map((token) => new RegExp(`(?:^|[^\\p{L}\\p{M}\\p{N}])${escapeRegExp(token)}`, "u"));
     const literal = candidates.filter((candidate) => {
       const model = toSearchable(candidate);
       const haystack = [
@@ -35,7 +34,8 @@ export function rankComposerModelMentions<T>(
         model.providerDisplayName,
       ]
         .join(" ")
-        .toLowerCase();
+        .toLowerCase()
+        .normalize("NFC");
       return tokens.every((token) => token.test(haystack));
     });
     const ranked = rankModelPickerSearch(literal, words, toSearchable);
@@ -68,15 +68,22 @@ function countOf(text: string, char: string): number {
 
 // Slugs like `foo(bar)` or `GPT-6.1-Sol[1m]` keep balanced brackets; prose wrapping them does not.
 function trimModelSlug(slug: string): string {
-  let trimmed = slug;
-  while (trimmed.length > 0) {
-    const last = trimmed.at(-1)!;
+  let end = slug.length;
+  const unmatched = new Map<string, number>();
+  while (end > 0) {
+    const last = slug[end - 1]!;
+    if (SENTENCE_PUNCTUATION.includes(last)) {
+      end -= 1;
+      continue;
+    }
     const opening = CLOSING_BRACKETS[last];
-    const unbalanced = opening !== undefined && countOf(trimmed, opening) < countOf(trimmed, last);
-    if (!SENTENCE_PUNCTUATION.includes(last) && !unbalanced) break;
-    trimmed = trimmed.slice(0, -1);
+    if (opening === undefined) break;
+    const excess = unmatched.get(last) ?? countOf(slug, last) - countOf(slug, opening);
+    if (excess <= 0) break;
+    unmatched.set(last, excess - 1);
+    end -= 1;
   }
-  return trimmed;
+  return slug.slice(0, end);
 }
 
 /** Finds the `model:<instance>/<model>` references that `formatComposerModelMention` writes. */

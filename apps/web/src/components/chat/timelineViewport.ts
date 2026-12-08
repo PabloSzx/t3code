@@ -64,6 +64,23 @@ export interface TimelineViewport {
 
 const UP_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
 const DOWN_KEYS = new Set(["PageDown", "End", "ArrowDown", " "]);
+// Controls where Space / Shift+Space activates the widget instead of scrolling the viewport.
+const SPACE_ACTIVATED_SELECTOR = [
+  "button",
+  "summary",
+  "audio[controls]",
+  "video[controls]",
+  '[role="application"]',
+  '[role="button"]',
+  '[role="checkbox"]',
+  '[role="menuitem"]',
+  '[role="option"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="tab"]',
+].join(",");
+// Wide enough for an overlay scrollbar, which takes no layout space (macOS Firefox).
+const SCROLLBAR_HIT_PX = 16;
 
 /**
  * Owns the timeline scroll node's input listeners for as long as the node is
@@ -82,19 +99,28 @@ export function attachTimelineViewport(
     for (const listener of listeners) listener(navigation);
   };
   const handleWheel = (event: WheelEvent) => {
-    if (event.ctrlKey || !isTimelineScrollTarget(event.target, scrollNode, event.deltaY)) return;
+    if (event.ctrlKey || !isTimelineScrollTarget(event.target, scrollNode, event.deltaY, event))
+      return;
     emit({ source: "wheel", direction: event.deltaY < 0 ? "up" : "down" });
   };
   const handleTouchMove = () => emit({ source: "touch" });
-  // Scrollbar drags produce no wheel/touch events; they are the only
-  // pointerdowns whose target is the scroll node itself rather than a row.
+  // Scrollbar drags produce no wheel/touch events. The scroll node's own padding
+  // also targets it, so only a press at its trailing edge counts.
   const handlePointerDown = (event: PointerEvent) =>
-    emit({ source: "pointer", onScrollbar: event.target === scrollNode });
+    emit({
+      source: "pointer",
+      onScrollbar:
+        event.target === scrollNode &&
+        scrollNode.getBoundingClientRect().right - event.clientX <=
+          Math.max(SCROLLBAR_HIT_PX, scrollNode.offsetWidth - scrollNode.clientWidth),
+    });
   // Clicking message text can leave DOM focus on body, and keyboard scrolling
   // bypasses wheel and pointer events, so scroll keys are heard app-wide.
   // Body keys belong to the main timeline; a side chat's hears only its own.
   const handleKeyDown = (event: KeyboardEvent, consumed: boolean) => {
-    const direction = UP_KEYS.has(event.key) ? "up" : DOWN_KEYS.has(event.key) ? "down" : null;
+    const shiftSpace = event.key === " " && event.shiftKey;
+    const direction =
+      UP_KEYS.has(event.key) || shiftSpace ? "up" : DOWN_KEYS.has(event.key) ? "down" : null;
     if (
       direction === null ||
       consumed ||
@@ -106,8 +132,9 @@ export function attachTimelineViewport(
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      event.shiftKey ||
+      (event.shiftKey && !shiftSpace) ||
       eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR) ||
+      (event.key === " " && eventPathContainsSelector(event, SPACE_ACTIVATED_SELECTOR)) ||
       document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) ||
       (scrollNode.contains(event.target) &&
         !isTimelineScrollTarget(event.target, scrollNode, direction === "up" ? -1 : 1))

@@ -38,7 +38,7 @@ function setup() {
   state.availability = { state: "active", cwd: "/pool/1", context };
   const registry = AtomRegistry.make();
   function Reader({ revision }: { revision: string | null }) {
-    return <span>{useEnvironmentQuery(raw, revision).data ?? "none"}</span>;
+    return <span>{useEnvironmentQuery(raw, undefined, { revision }).data ?? "none"}</span>;
   }
   const ui = (revision: string | null) => (
     <RegistryContext.Provider value={registry}>

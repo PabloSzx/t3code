@@ -113,7 +113,7 @@ function replayValueMatches(expected: unknown, actual: unknown): boolean {
   return Object.is(expected, actual);
 }
 
-const ADAPTER_REQUEST_ID = /^t3-(?:extension-)?\d+$/u;
+const ADAPTER_REQUEST_ID = /^t3-(?:extension-|prompt-)?\d+$/u;
 const DELIVERY_COMMAND_PREFIX = "/t3-input-delivery ";
 const DELIVERY_REPLY_PREFIX = "t3-input-delivery:v1:";
 
@@ -132,7 +132,12 @@ function adapterRequestId(frame: unknown): string | undefined {
 /** Rebind adapter request ids without pinning counters; provider ids that responses must echo stay exact. */
 function withRequestId(expected: unknown, actual: unknown): unknown {
   const actualId = adapterRequestId(actual);
-  if (!isRecord(expected) || adapterRequestId(expected) === undefined || actualId === undefined)
+  if (
+    !isRecord(expected) ||
+    actualId === undefined ||
+    (adapterRequestId(expected) === undefined &&
+      !(expected.type === "prompt" && expected.id === undefined))
+  )
     return expected;
   const expectedArgs = deliveryArgs(expected);
   const actualArgs = deliveryArgs(actual);
@@ -390,6 +395,7 @@ function makePiReplaySpawner(
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(REPLAY_PID),
         exitCode: Effect.never,
+        exitStatus: Effect.never,
         isRunning: Effect.succeed(true),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),

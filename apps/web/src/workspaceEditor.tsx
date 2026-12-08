@@ -29,6 +29,8 @@ export function useWorkspaceEditorAction(
   return (target: {
     readonly environmentId: EnvironmentId;
     readonly input: WorkspaceEditorInput;
+    /** Overrides the hook's `isFile` for this open. */
+    readonly isFile?: boolean;
   }) =>
     runWorkspaceEditorHandoff({
       run: () =>
@@ -39,7 +41,7 @@ export function useWorkspaceEditorAction(
               ),
             )
           : run({
-              ...target,
+              environmentId: target.environmentId,
               input: {
                 ...target.input,
                 ...(source?.environmentId === target.environmentId
@@ -52,7 +54,7 @@ export function useWorkspaceEditorAction(
                         ...(remote.host.username === undefined
                           ? {}
                           : { username: remote.host.username }),
-                        isFile: options.isFile ?? true,
+                        isFile: target.isFile ?? options.isFile ?? true,
                       },
                       activate: readEnvironmentScope(
                         target.environmentId,

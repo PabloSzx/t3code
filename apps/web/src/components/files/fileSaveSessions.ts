@@ -1,6 +1,15 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { AuthFilesystemWriteScope, type EnvironmentId } from "@t3tools/contracts";
-import { type AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { msg } from "gt-react";
 import { useEffect, useState } from "react";
+
+import { toastManager } from "~/components/ui/toast";
+import { m } from "~/i18n/messages";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -19,12 +28,21 @@ export interface FileSaveTarget {
 
 export type FilePendingListener = (relativePath: string, pending: boolean) => void;
 
-interface FileSaveSessionDeps {
+export interface FileSaveSessionDeps {
   readonly debounceMs: number;
   readonly canPersist: (target: FileSaveTarget) => boolean;
   /** Calls `onWritable` each time the target environment regains write access. */
   readonly subscribeWritable: (target: FileSaveTarget, onWritable: () => void) => () => void;
   readonly confirm: (target: FileSaveTarget, contents: string) => boolean;
+  /**
+   * Shows a failed write until the user or a timeout dismisses it, then calls `onDismissed`.
+   * Returns a function that dismisses it early.
+   */
+  readonly reportFailure: (
+    target: FileSaveTarget,
+    result: AtomCommandResult<unknown, unknown>,
+    onDismissed: () => void,
+  ) => () => void;
   readonly readUnsaved: (target: FileSaveTarget) => string | null;
 }
 
@@ -53,6 +71,8 @@ interface FileSaveSession {
  */
 export function createFileSaveSessions(deps: FileSaveSessionDeps) {
   const sessions = new Map<string, FileSaveSession>();
+  /** Dismisses each file's visible failure; it outlives the session that reported it. */
+  const visibleFailures = new Map<string, () => void>();
 
   const recover = (target: FileSaveTarget, session: FileSaveSession) => {
     if (!deps.canPersist(target)) return;
@@ -78,7 +98,21 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
         for (const listener of listeners.keys()) listener(target.relativePath, pending);
       },
       persist: (contents) => persist({ target, contents, explicitEdit: session.explicitEdit }),
-      onConfirmed: (contents) => deps.confirm(target, contents),
+      // A successful write means the file saves again, so an earlier failure is outdated.
+      onConfirmed: (contents) => {
+        const dismissFailure = visibleFailures.get(key);
+        visibleFailures.delete(key);
+        dismissFailure?.();
+        return deps.confirm(target, contents);
+      },
+      // One visible error per file: a draft that keeps failing while the user types does not stack errors.
+      onFailed: (result) => {
+        if (visibleFailures.has(key)) return;
+        const dismiss = deps.reportFailure(target, result, () => {
+          if (visibleFailures.get(key) === dismiss) visibleFailures.delete(key);
+        });
+        visibleFailures.set(key, dismiss);
+      },
       onSettled: () => {
         if (!session.flushingOnRelease) return;
         session.flushingOnRelease = false;
@@ -179,6 +213,19 @@ const fileSaveSessions = createFileSaveSessions({
     );
   },
   confirm: (target, contents) => target.scope!.confirm(contents),
+  reportFailure: (_target, result, onDismissed) => {
+    const reason =
+      result._tag === "Failure" && !isAtomCommandInterrupted(result)
+        ? thrownErrorMessage(squashAtomCommandFailure(result), m)
+        : null;
+    const toastId = toastManager.add({
+      type: "error",
+      title: m(msg("Could not save file")),
+      description: reason ?? m(msg("Please try again.")),
+      onRemove: onDismissed,
+    });
+    return () => toastManager.close(toastId);
+  },
   readUnsaved: (target) => target.scope!.unsaved()?.contents ?? null,
 });
 

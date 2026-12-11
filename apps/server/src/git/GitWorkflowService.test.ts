@@ -40,6 +40,7 @@ it.live(
         const requests: ReadonlyArray<Effect.Effect<unknown, GitManagerServiceError>> = [
           workflow.listRefs({ cwd: alias }),
           workflow.repositoryRoot(alias),
+          workflow.autoPullDefaultBranch(alias, "foreign-owner"),
           workflow.createRef({ cwd: alias, refName: "must-not-create", switchRef: true }),
         ];
         expect(

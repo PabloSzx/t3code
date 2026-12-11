@@ -90,6 +90,7 @@ const fixture = Effect.fn("WorkspaceActionsTest.fixture")(function* () {
     listPage: unexpected,
     create: unexpected,
     bootstrap: unexpected,
+    finishClone: unexpected,
     update: unexpected,
     delete: unexpected,
     topologyRevision: Effect.succeed(0),
@@ -213,13 +214,15 @@ it.effect.each(["ack", "expiry", "shutdown"] as const)(
         owner: "viewer",
         input: {
           editor: "vscode",
-          cwd: `${f.slot}/file`,
+          cwd: `${f.slot}/file:12`,
+          position: { line: 7, column: 3 },
           workspace: { threadId: f.context.threadId, root: f.slot },
           remote: { host: "test-host", isFile: true },
           activate: false,
         },
       });
       expect(remote.url).toContain("test-host");
+      expect(remote.url).toMatch(/\/file%3A12:7:3$/);
       expect(f.launched).toEqual([]);
       expect(yield* f.release.pipe(Effect.flip)).toMatchObject({ cause: { reason: "in-use" } });
       if (remote.reservationId === null) throw new Error("Pooled handoff must be reserved");

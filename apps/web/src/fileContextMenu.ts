@@ -158,7 +158,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
     // Remote links are prepared by the server, which confirms the target before handing it off.
     const result = await openInEditor({
       environmentId,
-      input: { cwd: absolutePath, editor, ...(reveal ? { reveal: true } : {}) },
+      input: { cwd: absolutePath, editor, position: {}, ...(reveal ? { reveal: true } : {}) },
       isFile: target.isDirectory !== true,
     });
     if (result._tag !== "Failure") return;

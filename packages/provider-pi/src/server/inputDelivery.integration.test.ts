@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises the shipped extension against official Pi and isolated native session files.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the shipped extension against official Pi and isolated native session files.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";

@@ -8,15 +8,16 @@ import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-rou
 import { T, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
-import { WorkspaceContext } from "../workspaceContext";
 import ChatView from "./ChatView";
+import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
-import { useAnyEnvironmentHiding, useQuietThreadShell, useProject } from "../state/entities";
+import { useThreadPopout } from "../threadPopoutStore";
+import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -95,26 +96,8 @@ export function ThreadRouteView({
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
-  const workspaceThreadRef =
-    serverThreadRef ??
-    draftRedirect ??
-    (draftSession
-      ? {
-          environmentId: draftSession.environmentId,
-          threadId: draftSession.threadId,
-        }
-      : null);
-  const workspaceThread = useQuietThreadShell(workspaceThreadRef);
-  const workspaceProject = useProject(
-    workspaceThreadRef && workspaceThread
-      ? { environmentId: workspaceThreadRef.environmentId, projectId: workspaceThread.projectId }
-      : null,
-  );
-  const editorRoot = workspaceThread?.worktreePath ?? workspaceProject?.workspaceRoot;
-  const editorSource =
-    workspaceThreadRef && editorRoot !== undefined
-      ? { ...workspaceThreadRef, root: editorRoot }
-      : null;
+  // One view per thread: its own window has the chat, so this one offers the way back.
+  const poppedOut = useThreadPopout(serverThreadRef) !== undefined;
   const shellStatus = useEnvironmentShellStatus(serverThreadRef?.environmentId ?? null);
   const environmentUnreachable = useAtomValue(
     environmentUnreachableAtom(serverThreadRef?.environmentId ?? null),
@@ -269,6 +252,8 @@ export function ThreadRouteView({
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;
+  } else if (poppedOut) {
+    view = <PoppedOutThreadState threadRef={target.threadRef} />;
   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {
     view = (
       <ChatView
@@ -285,11 +270,9 @@ export function ThreadRouteView({
       className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
       inert={background}
     >
-      <WorkspaceContext value={editorSource}>
-        <BackgroundThreadContext value={background}>
-          <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
-        </BackgroundThreadContext>
-      </WorkspaceContext>
+      <BackgroundThreadContext value={background}>
+        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+      </BackgroundThreadContext>
       {background ? null : redirect}
     </SidebarInset>
   );

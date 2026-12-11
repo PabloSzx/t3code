@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- contained reads and writes open with O_NOFOLLOW and O_NONBLOCK, which Effect's FileSystem cannot pass
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
@@ -16,11 +16,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
@@ -33,6 +35,11 @@ import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
+// Reading a file whose bytes never arrive (macOS evicted it to iCloud and the sync is stalled) holds a
+// libuv pool thread until the OS answers; no timeout or interruption frees it. Two lanes leave half of
+// the default four-thread pool to the rest of the server.
+const FILE_READ_LANES = 2;
+const FILE_READ_TIMEOUT = "10 seconds";
 
 // NTFS reaches .git through trailing dots/spaces, stream suffixes and GIT~1; compare uppercased names.
 const isGitMetadataName = (segment: string) => {
@@ -189,6 +196,23 @@ export const make = Effect.gen(function* () {
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
 
+  const readLanes = yield* Semaphore.make(FILE_READ_LANES);
+
+  // A timed-out OS read keeps both its lane and its own workspace pin until it finishes.
+  const inReadLane = <A, E>({ target, read }: { target: string; read: Effect.Effect<A, E> }) =>
+    Effect.uninterruptibleMask((restore) =>
+      restore(readLanes.take(1)).pipe(
+        Effect.andThen(
+          Effect.forkDetach(
+            access
+              .use({ targets: [target], effect: read })
+              .pipe(Effect.ensuring(readLanes.release(1))),
+          ),
+        ),
+        Effect.flatMap((fiber) => restore(Fiber.join(fiber))),
+      ),
+    ).pipe(Effect.timeout(FILE_READ_TIMEOUT));
+
   const metadataForPath = Effect.fnUntraced(function* (requestedPath: string) {
     const expandedPath = expandHomePath(
       yield* toHostPath(requestedPath),
@@ -208,22 +232,25 @@ export const make = Effect.gen(function* () {
     if (stat.value.type !== "File") return { kind: "other" } as const;
     let mimeType: string | undefined;
     if (path.extname(expandedPath) === "" && stat.value.size > 0) {
-      mimeType = yield* Effect.tryPromise({
-        try: async () => {
-          const handle = await NodeFSP.open(
-            expandedPath,
-            NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK,
-          );
-          try {
-            if (!(await handle.stat()).isFile()) return undefined;
-            const buffer = Buffer.alloc(512);
-            const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-            return fileHeaderMimeType(buffer.subarray(0, bytesRead));
-          } finally {
-            await handle.close();
-          }
-        },
-        catch: () => undefined,
+      mimeType = yield* inReadLane({
+        target: expandedPath,
+        read: Effect.tryPromise({
+          try: async () => {
+            const handle = await NodeFSP.open(
+              expandedPath,
+              NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK,
+            );
+            try {
+              if (!(await handle.stat()).isFile()) return undefined;
+              const buffer = Buffer.alloc(512);
+              const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+              return fileHeaderMimeType(buffer.subarray(0, bytesRead));
+            } finally {
+              await handle.close();
+            }
+          },
+          catch: () => undefined,
+        }),
       }).pipe(Effect.orElseSucceed(() => undefined));
     }
     return {
@@ -442,7 +469,7 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      return yield* Effect.acquireUseRelease(
+      const read = Effect.acquireUseRelease(
         Effect.tryPromise({
           // Non-blocking opens prevent FIFO hangs before stat rejects them; Windows lacks the flag.
           try: () =>
@@ -549,10 +576,25 @@ export const make = Effect.gen(function* () {
                   }),
               }),
       );
+      return yield* inReadLane({ target: realTargetPath, read }).pipe(
+        Effect.catchTags({
+          TimeoutError: (cause) =>
+            Effect.fail(
+              new WorkspaceFileSystemOperationError({
+                workspaceRoot: input.cwd,
+                relativePath: input.relativePath,
+                resolvedPath: realTargetPath,
+                operationPath: realTargetPath,
+                operation: "read",
+                cause,
+              }),
+            ),
+        }),
+      );
     },
     (effect, input) =>
       Effect.gen(function* () {
-        const requestedPath = input.relativePath.trim();
+        const requestedPath = input.relativePath;
         const target =
           requestedPath.startsWith("~/") || requestedPath.startsWith("~\\")
             ? expandHomePath(requestedPath, yield* HostProcess.HomeDirectory)

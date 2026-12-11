@@ -171,13 +171,13 @@ async function setup() {
     return event;
   }
 
-  function FavoriteEditorFallback() {
+  function FavoriteEditorFallback({ openInCwd = "/work/project" }: { openInCwd?: string }) {
     useOpenFavoriteEditorShortcut({
       enabled: true,
       environmentId: selected,
       keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
       availableEditors: editors,
-      openInCwd: "/work/project",
+      openInCwd,
     });
     return null;
   }
@@ -218,6 +218,7 @@ it("uses host preparation for a remote editor and acknowledges only after the UR
     input: {
       cwd: "/work/project",
       editor: "vscode",
+      position: {},
       workspace: { threadId: ThreadId.make("editor-a"), root: "/work/project" },
       remote: { host: "dev-host", isFile: false },
       activate: false,
@@ -278,9 +279,58 @@ describe("remote editor links", () => {
       input: {
         cwd: "/work/project",
         editor: "vscode",
+        position: {},
         remote: { host: "sol", isFile: false },
         activate: false,
       },
     });
+  });
+});
+
+describe("previewed file targets", () => {
+  it("opens a file whose name ends in a number as an exact path", async () => {
+    await using fixture = await setup();
+    const {
+      screen,
+      renderPicker,
+      primaryButton,
+      click,
+      pressOpenFavorite,
+      FavoriteEditorFallback,
+    } = fixture;
+    state.allowed.add(selected);
+    const exact = {
+      environmentId: selected,
+      input: { cwd: "/work/report.txt:12", editor: "vscode", position: {} },
+    };
+
+    await renderPicker(editors, false, { openInCwd: "/work/report.txt:12" });
+    await click(primaryButton());
+    expect(state.run).toHaveBeenLastCalledWith({
+      environmentId: selected,
+      input: {
+        ...exact.input,
+        workspace: { threadId: ThreadId.make("editor-a"), root: "/work/project" },
+      },
+    });
+
+    state.run.mockClear();
+    await act(async () =>
+      screen.rerender(<FavoriteEditorFallback openInCwd="/work/report.txt:12" />),
+    );
+    await pressOpenFavorite();
+    expect(state.run).toHaveBeenLastCalledWith(exact);
+  });
+});
+
+describe("no detected editor", () => {
+  it("keeps an icon on the compact open button", async () => {
+    await using fixture = await setup();
+    const { renderPicker, primaryButton } = fixture;
+    state.allowed.add(selected);
+    state.clientEditors = [];
+
+    await renderPicker([]);
+    expect(primaryButton().querySelector("svg")).not.toBeNull();
   });
 });

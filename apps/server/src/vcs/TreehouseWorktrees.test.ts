@@ -48,6 +48,7 @@ import * as ServerRuntimeState from "../serverRuntimeState.ts";
 import { accessFixture, fixture, testLayer } from "./TreehouseWorktrees.testkit.ts";
 import * as TreehouseLeases from "../workspace/treehouseLeases.ts";
 import * as TreehouseWorktrees from "./TreehouseWorktrees.ts";
+import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
 import { removeLinkedWorktree } from "./worktreeRemoval.ts";
 
@@ -253,6 +254,22 @@ describe("Treehouse worktrees", () => {
           f.baseSha,
         );
       }).pipe(provide),
+  );
+  it.live("refuses a restricted handoff before Treehouse can run repository hooks", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const error = yield* f.driver
+        .createWorktree({
+          cwd: f.cwd,
+          refName: "main",
+          newRefName: "restricted-handoff",
+          path: null,
+        })
+        .pipe(Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }), Effect.flip);
+      assert.include(error.detail, "Full access");
+      assert.isFalse(yield* f.fs.exists(f.path.join(f.root, "calls")));
+      assert.strictEqual(yield* f.git({ args: ["branch", "--list", "restricted-handoff"] }), "");
+    }).pipe(provide),
   );
   it.live(
     "creates task-folder checkouts as native worktrees at their explicit paths while Treehouse allocates threads",

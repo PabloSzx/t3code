@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 import { LeaseInventory, type LeaseInventoryEntry } from "../workspace/LeaseCleanupQueue.ts";
 import type * as Scope from "effect/Scope";
 
+import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TreehouseLeases from "../workspace/treehouseLeases.ts";
@@ -191,6 +192,15 @@ const make = Effect.gen(function* () {
           cwd: input.cwd,
           detail: "Treehouse chooses the pool path; an explicit worktree path is not supported.",
         });
+      // The allocator runs its own Git commands outside the driver's hook restrictions.
+      if ((yield* GitVcsDriver.RepositoryHooks)._tag !== "all")
+        return yield* new GitCommandError({
+          operation: "TreehouseWorktrees.create",
+          command: "treehouse get",
+          cwd: input.cwd,
+          detail:
+            "Creating a Treehouse worktree requires Full access because repository hooks may run.",
+        });
       const binary = options.resume?.record.binary ?? (current.treehouseBinaryPath || "treehouse");
       if (binary !== "treehouse" && !path.isAbsolute(binary))
         return yield* new GitCommandError({
@@ -207,35 +217,35 @@ const make = Effect.gen(function* () {
       });
       const resume = options.resume?.record.release?.resume;
       const holder = resume?.holder ?? `t3-code:${Hex.encode(yield* random.randomBytes(16))}`;
-      const lease = yield* Effect.gen(function* () {
-        if (resume?.allocationStarted) {
-          if (resume.lease === undefined)
-            return yield* new TreehouseLeaseError({
-              path: options.resume!.record.lease.path,
-              reason: "resume-incomplete",
-            });
-          const pool = options.resume?.record.pool;
-          if (pool === undefined)
-            return yield* new TreehouseLeaseError({ path: input.cwd, reason: "metadata" });
-          const inventory = yield* run({
-            cwd: input.cwd,
-            command: binary,
-            args: ["leases", "--json", "--pool", pool],
-          }).pipe(Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(LeaseInventory))));
-          const matches = inventory.filter((entry) => entry.lease_holder === holder);
-          const candidate = matches[0];
-          if (
-            matches.length !== 1 ||
-            candidate === undefined ||
-            candidate.quarantined ||
-            candidate.pool !== pool
-          )
-            return yield* new TreehouseLeaseError({
-              path: options.resume!.record.lease.path,
-              reason: "resume-incomplete",
-            });
-          return yield* decodeInventoryLease(candidate);
-        }
+      let lease: typeof TreehouseLease.Type;
+      if (resume?.allocationStarted) {
+        if (resume.lease === undefined)
+          return yield* new TreehouseLeaseError({
+            path: options.resume!.record.lease.path,
+            reason: "resume-incomplete",
+          });
+        const pool = options.resume?.record.pool;
+        if (pool === undefined)
+          return yield* new TreehouseLeaseError({ path: input.cwd, reason: "metadata" });
+        const inventory = yield* run({
+          cwd: input.cwd,
+          command: binary,
+          args: ["leases", "--json", "--pool", pool],
+        }).pipe(Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(LeaseInventory))));
+        const matches = inventory.filter((entry) => entry.lease_holder === holder);
+        const candidate = matches[0];
+        if (
+          matches.length !== 1 ||
+          candidate === undefined ||
+          candidate.quarantined ||
+          candidate.pool !== pool
+        )
+          return yield* new TreehouseLeaseError({
+            path: options.resume!.record.lease.path,
+            reason: "resume-incomplete",
+          });
+        lease = yield* decodeInventoryLease(candidate);
+      } else {
         if (options.resume !== undefined)
           yield* leases.withLock({
             path: options.resume.record.lease.path,
@@ -247,8 +257,8 @@ const make = Effect.gen(function* () {
           command: binary,
           args: ["get", "--lease", "--json", "--lease-holder", holder, "--no-fetch"],
         });
-        return yield* decodeLease(stdout);
-      });
+        lease = yield* decodeLease(stdout);
+      }
       if (lease.lease_holder !== holder || !path.isAbsolute(lease.path))
         return yield* new TreehouseLeaseError({ path: lease.path, reason: "unknown-lease" });
       if (options.resume !== undefined && !resume?.allocationStarted)

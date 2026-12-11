@@ -115,11 +115,7 @@ const make = Effect.gen(function* () {
                 });
           const workspace = yield* restore(
             acquire.pipe(Effect.provideService(Scope.Scope, scope)),
-          ).pipe(
-            Effect.onExit((exit) =>
-              Exit.isFailure(exit) ? Scope.close(scope, exit) : Effect.void,
-            ),
-          );
+          ).pipe(Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))));
           if (workspace.state === "native") {
             yield* Scope.close(scope, Exit.void);
             return { workspace, reservationId: null };
@@ -223,11 +219,14 @@ const make = Effect.gen(function* () {
         : complete({ owner, reservationId: prepared.reservationId });
     const operation = Effect.gen(function* () {
       if (input.remote !== undefined) {
-        // Position suffixes are editor syntax, not part of the filesystem target.
-        const file = target.replace(/:(\d+)(?::\d+)?$/, "");
+        const targets = [target];
+        if (input.position === undefined) {
+          const file = target.replace(/:(\d+)(?::\d+)?$/, "");
+          if (file !== target) targets.push(file);
+        }
         return yield* access
           .use({
-            targets: [file],
+            targets,
             effect: Effect.gen(function* () {
               const remote = input.remote!;
               const url = buildRemoteOpenUrl({
@@ -236,6 +235,7 @@ const make = Effect.gen(function* () {
                 ...(remote.username === undefined ? {} : { username: remote.username }),
                 ...(remote.isFile === undefined ? {} : { isFile: remote.isFile }),
                 absolutePath: target,
+                position: input.position,
               });
               if (url === undefined) return yield* unavailable();
               return { url, reservationId: prepared?.reservationId ?? null };

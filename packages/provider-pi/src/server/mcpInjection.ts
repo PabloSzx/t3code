@@ -10,6 +10,7 @@ import {
 import {
   PI_T3_MCP_EXTENSION_FILENAME,
   PI_T3_MCP_EXTENSION_SOURCE,
+  T3_MCP_BROWSER_TOOLS_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
@@ -265,7 +266,7 @@ export function buildPiRpcLaunch(input: {
   readonly env: NodeJS.ProcessEnv;
 } {
   const hasT3Extension = input.disableExtensions !== true && input.extensionPath !== undefined;
-  const hasT3Mcp = hasT3Extension && input.mcpSession !== undefined;
+  const mcpSession = hasT3Extension ? input.mcpSession : undefined;
   const extensionSafeArgs =
     input.disableExtensions === true
       ? withoutExplicitExtensions(input.launchArgs)
@@ -295,7 +296,7 @@ export function buildPiRpcLaunch(input: {
   }
   const environment = withMcpSessionEnvironment({
     environment: input.environment,
-    mcpSession: hasT3Mcp ? input.mcpSession : undefined,
+    mcpSession,
   });
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
 
@@ -312,6 +313,8 @@ export function buildPiRpcLaunch(input: {
               input.runtimeMode === "auto" ? "approval-required" : input.runtimeMode,
           }
         : {}),
+      [T3_MCP_BROWSER_TOOLS_ENV]:
+        mcpSession === undefined ? undefined : mcpSession.capabilities?.has("preview") ? "1" : "0",
     },
   };
 }

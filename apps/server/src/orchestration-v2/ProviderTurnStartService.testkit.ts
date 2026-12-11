@@ -1,4 +1,21 @@
-import { SourceControlProviderError, SourceControlProviderKind } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  ProviderTurnId,
+  SourceControlProviderError,
+  SourceControlProviderKind,
+  ThreadId,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as EventSink from "./EventSink.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import { makeCapturingCodexAdapter, type CapturedTurn } from "./testkit/CapturingCodexAdapter.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ServerConfig from "../config.ts";
@@ -28,19 +45,154 @@ export const layerNoTaskFolders = Layer.mock(TaskFolders.TaskFolders)({
   find: () => Effect.succeed(null),
 });
 
-export const layer = Layer.mergeAll(
-  Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
-    runForThread: () => Effect.succeed({ status: "no-script" }),
-  }),
-  layerNoTaskFolders,
-  Layer.mock(GitWorkflow.GitWorkflowService)({
-    pruneWorktrees: () => Effect.void,
-    createWorktree: () => Effect.succeed({} as never),
-  }),
-  Layer.mock(ProjectService.ProjectService)({
-    getById: () => Effect.succeedNone,
-  }),
-);
+export const layerWithProject = ({
+  workspaceRoot,
+  onNativeChange,
+}: {
+  workspaceRoot?: string;
+  onNativeChange?: (operation: "prune" | "create") => void;
+} = {}) =>
+  Layer.mergeAll(
+    Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+      runForThread: () => Effect.succeed({ status: "no-script" }),
+    }),
+    layerNoTaskFolders,
+    Layer.mock(GitWorkflow.GitWorkflowService)({
+      pruneWorktrees: () => Effect.sync(() => onNativeChange?.("prune")),
+      createWorktree: () =>
+        Effect.sync(() => {
+          onNativeChange?.("create");
+          return {} as never;
+        }),
+    }),
+    Layer.mock(ProjectService.ProjectService)({
+      getById: (id) =>
+        workspaceRoot === undefined
+          ? Effect.succeedNone
+          : Effect.succeedSome({
+              id,
+              title: "Workspace",
+              workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+              deletedAt: null,
+            }),
+    }),
+  );
+
+export const layer = layerWithProject();
+
+const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
+
+export const dispatchFirstTurn = Effect.fn("TurnStartTest.dispatchFirstTurn")(function* (
+  input: { worktreePath?: string; branch?: string } = {},
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = ThreadId.make("thread:turn-start");
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("create"),
+    threadId,
+    projectId: ProjectId.make("project:turn-start"),
+    title: "Retained conversation",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: input.branch ?? null,
+    worktreePath: input.worktreePath ?? null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make("first"),
+    threadId,
+    messageId: MessageId.make("first"),
+    text: "Continue",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  return threadId;
+});
+
+// A new queue per session keeps a dead process's events out of its replacement.
+export const makeRunningProvider = Effect.fn("TurnStartTest.makeRunningProvider")(function* () {
+  const base = makeCapturingCodexAdapter(yield* Ref.make<ReadonlyArray<CapturedTurn>>([]), {
+    modelSelection,
+    response: "",
+  });
+  const original = yield* base.getCapabilities();
+  const capabilities = { ...original, turns: { ...original.turns, supportsDurableSteering: true } };
+  const turns = yield* Queue.unbounded<{
+    turn: ProviderAdapter.ProviderAdapterV2TurnInput;
+    events: Queue.Queue<
+      ProviderAdapter.ProviderAdapterV2Event,
+      ProviderAdapter.ProviderAdapterV2Error
+    >;
+  }>();
+  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    ...base,
+    getCapabilities: () => Effect.succeed(capabilities),
+    openSession: Effect.fn("TurnStartTest.openSession")(function* (input) {
+      const session = yield* base.openSession(input);
+      const events = yield* Queue.unbounded<
+        ProviderAdapter.ProviderAdapterV2Event,
+        ProviderAdapter.ProviderAdapterV2Error
+      >();
+      return {
+        ...session,
+        providerSession: { ...session.providerSession, capabilities },
+        events: Stream.fromQueue(events),
+        startTurn: Effect.fn("TurnStartTest.startTurn")(function* (
+          turn: ProviderAdapter.ProviderAdapterV2TurnInput,
+        ) {
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver: session.driver,
+            providerTurn: {
+              id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+              providerThreadId: turn.providerThread.id,
+              nodeId: turn.rootNodeId,
+              runAttemptId: turn.attemptId,
+              nativeTurnRef: {
+                driver: session.driver,
+                nativeId: `native:${turn.attemptId}`,
+                strength: "strong",
+              },
+              ordinal: turn.providerTurnOrdinal,
+              status: "running",
+              startedAt: yield* DateTime.now,
+              completedAt: null,
+            },
+          });
+          yield* Queue.offer(turns, { turn, events });
+        }),
+      };
+    }),
+  };
+  const takeRunningTurn = Effect.gen(function* () {
+    const started = yield* Queue.take(turns);
+    const sink = yield* EventSink.EventSinkV2;
+    yield* sink
+      .stream({ threadId: started.turn.threadId, eventType: "provider-turn.updated" })
+      .pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "provider-turn.updated" &&
+            event.payload.runAttemptId === started.turn.attemptId &&
+            event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+    return started;
+  });
+  return { adapter, takeRunningTurn };
+});
 
 // Keep repository detection, branch selection and worktree creation on the real Git path.
 export const layerRealGit = GitWorkflow.layer.pipe(

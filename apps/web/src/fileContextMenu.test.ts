@@ -80,14 +80,14 @@ describe("useFileContextMenu", () => {
       [
         {
           environmentId: BASE_TARGET.environmentId,
-          input: { cwd: "/workspace/project/src/index.ts", editor: "vscode" },
+          input: { cwd: "/workspace/project/src/index.ts", editor: "vscode", position: {} },
           isFile: true,
         },
       ],
       [
         {
           environmentId: BASE_TARGET.environmentId,
-          input: { cwd: "/workspace/project/src", editor: "vscode" },
+          input: { cwd: "/workspace/project/src", editor: "vscode", position: {} },
           isFile: false,
         },
       ],
@@ -105,10 +105,22 @@ describe("useFileContextMenu", () => {
       "open-with",
     ]);
     await menu.activate("open", BASE_TARGET);
-    expect(state.openInEditor).toHaveBeenCalledWith({
-      environmentId: BASE_TARGET.environmentId,
-      input: { cwd: "/workspace/project/src/index.ts", editor: "file-manager" },
-      isFile: true,
-    });
+    await menu.activate("editor:cursor", { ...BASE_TARGET, filePath: "report.txt:12" });
+    expect(state.openInEditor.mock.calls).toEqual([
+      [
+        {
+          environmentId: BASE_TARGET.environmentId,
+          input: { cwd: "/workspace/project/src/index.ts", editor: "file-manager", position: {} },
+          isFile: true,
+        },
+      ],
+      [
+        {
+          environmentId: BASE_TARGET.environmentId,
+          input: { cwd: "/workspace/project/report.txt:12", editor: "cursor", position: {} },
+          isFile: true,
+        },
+      ],
+    ]);
   });
 });

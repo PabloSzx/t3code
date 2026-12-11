@@ -14,12 +14,14 @@ import * as Layer from "effect/Layer";
 import * as Tracer from "effect/Tracer";
 
 import * as ServerConfig from "../../../config.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import { Provider, Story, Thread } from "../Story.ts";
 
 const codex = ProviderInstanceId.make("codex");
 
 const layerGit = GitVcsDriver.layer.pipe(
+  Layer.provide(ServerSettings.layerTest()),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "ingestor-story-git-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );

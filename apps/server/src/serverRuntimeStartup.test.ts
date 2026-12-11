@@ -315,6 +315,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
             Effect.succeed({ repository: { rootPath: cwd } } as VcsDriverRegistry.VcsDriverHandle),
         }),
         FileSystem.layerNoop({ realPath: Effect.succeed }),
+        Path.layer,
       ]),
     );
     const project = (workspaceRoot: string) =>

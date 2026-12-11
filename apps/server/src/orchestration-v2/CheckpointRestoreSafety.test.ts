@@ -548,7 +548,7 @@ it.effect(
         Layer.provide(
           Layer.mergeAll(
             NodeServices.layer,
-            Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
+            ServerConfig.layerTest(parent, parent).pipe(Layer.provide(NodeServices.layer)),
             ServerSettings.layerTest(),
             ThreadCommandExecutor.layer,
             IdAllocator.layer,

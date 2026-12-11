@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import { TestClock } from "effect/testing";
+import * as ServerConfig from "../config.ts";
 import * as StorageCleanup from "../storageCleanup.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as GitManager from "../git/GitManager.ts";
@@ -45,10 +46,14 @@ const runtime = Layer.mergeAll(
   database,
   ProjectionStore.layer.pipe(Layer.provide(database)),
   ProjectStore.layer.pipe(Layer.provide(database)),
-  ProviderReplayHarness.layerWithRegistry(
-    { name: "worktree-reconciliation" },
-    ProviderAdapterRegistry.layerFromAdapters([]),
-    { databaseLayer: database, runEffectWorker: false },
+  Layer.unwrap(
+    Effect.map(ServerConfig.ServerConfig, (serverConfig) =>
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "worktree-reconciliation" },
+        ProviderAdapterRegistry.layerFromAdapters([]),
+        { serverConfig, databaseLayer: database, runEffectWorker: false },
+      ),
+    ),
   ),
 ).pipe(Layer.provideMerge(testLayer));
 

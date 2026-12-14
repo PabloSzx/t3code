@@ -1606,7 +1606,8 @@ const make = Effect.gen(function* () {
       readonly projects: ReadonlyArray<{ readonly id: ProjectId; readonly workspaceRoot: string }>;
     }) {
       const owned = yield* treehouseLeases.read(input.path).pipe(Effect.orElseSucceed(() => null));
-      if (owned === null || owned.record.lease.lease_id !== input.leaseId) return null;
+      if (owned === null || owned.record.recovered || owned.record.lease.lease_id !== input.leaseId)
+        return null;
       const acquiredAt = Option.getOrNull(
         DateTime.make(owned.record.lease.leased_at).pipe(Option.map(DateTime.toEpochMillis)),
       );
@@ -2229,6 +2230,8 @@ const make = Effect.gen(function* () {
             .read(worktreePath)
             .pipe(Effect.orElseSucceed(() => null));
           if (owned === null) return keep("Treehouse lease could not be verified");
+          if (owned.record.recovered)
+            return keep("Repaired Treehouse checkout requires explicit return");
           if (owned.record.lease.lease_id !== generations.get(worktreePath))
             return keep("Treehouse lease generation changed since check");
         }
@@ -2905,57 +2908,7 @@ const make = Effect.gen(function* () {
     }
     if (heldInventory._tag === "Success") {
       for (const held of heldInventory.success) {
-        const retryableIndex = entries.findIndex(
-          (entry) =>
-            entry.path === held.path &&
-            entry.leaseId === held.leaseId &&
-            entry.outcome === "kept" &&
-            (entry.reason === "Current Treehouse ownership could not be verified" ||
-              entry.reason === "Treehouse return needs operator verification"),
-        );
-        if (
-          retryableIndex === -1 &&
-          entries.some((entry) => entry.path === held.path && entry.leaseId === held.leaseId)
-        )
-          continue;
-        if (!held.verified && held.leaseId !== null) {
-          const resumed = yield* treehouse
-            .resumeInterruptedDestroy({ path: held.path, leaseId: held.leaseId })
-            .pipe(Effect.result);
-          if (resumed._tag === "Success" && resumed.success.kind === "removed") {
-            if (retryableIndex !== -1) entries.splice(retryableIndex, 1);
-            yield* gitManager.invalidateStatus(resumed.success.repositoryPath);
-            entries.push({
-              kind: "worktree",
-              outcome: "removed",
-              path: held.path,
-              leaseId: held.leaseId,
-              reason: "Completed interrupted expired checkout removal",
-              projectPath: resumed.success.repositoryPath,
-              threadId: null,
-              threadTitle: null,
-              bytes: null,
-              files: null,
-            });
-            continue;
-          }
-          if (resumed._tag === "Failure") {
-            if (retryableIndex !== -1) entries.splice(retryableIndex, 1);
-            entries.push({
-              kind: "worktree",
-              outcome: "failed",
-              path: held.path,
-              leaseId: held.leaseId,
-              reason: cleanupFailureReason(resumed.failure),
-              projectPath: null,
-              threadId: null,
-              threadTitle: null,
-              bytes: null,
-              files: null,
-            });
-            continue;
-          }
-        }
+        // An unfinished return is not permission to destroy what survived, even after restart.
         if (entries.some((entry) => entry.path === held.path && entry.leaseId === held.leaseId))
           continue;
         const heldKey = yield* canonical(held.path);

@@ -308,69 +308,81 @@ it.effect(
     }).pipe(Effect.provide(testLayer)),
 );
 
-it.effect("completes an interrupted Treehouse destroy left behind by a prior server", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00Z"));
-    const f = yield* fixture();
-    yield* TestClock.setTime(Date.parse("2026-01-10T00:00:00Z"));
-    const config = yield* ServerConfig.ServerConfig;
-    yield* f.settings.updateSettings(
-      yield* decodeSettingsPatch({ storageCleanup: { worktreeAfterDays: 1 } }),
-    );
-    yield* f.driver.createWorktree({
-      cwd: f.cwd,
-      refName: f.parentSha,
-      newRefName: "interrupted-destroy",
-      path: null,
-    });
-    yield* f.leases.bindThread({ path: f.slot, threadId: "sub-c", sequence: 1 });
-    const owned = yield* f.leases.read(f.slot);
-    assert.isNotNull(owned);
-    const owner = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath).pipe(
-      Effect.provideService(HostProcess.HomeDirectory, f.root),
-      Effect.provideService(HostProcess.Environment, {}),
-    );
-    yield* owner.publish(
-      yield* ServerRuntimeState.makePersistedServerRuntimeState({
-        config: { host: undefined, devUrl: undefined },
-        port: 1234,
-      }),
-    );
-    yield* f.fs.writeFileString(
-      owned!.recordPath,
-      JSON.stringify({
-        ...owned!.record,
-        pool: f.path.join(f.root, "pool"),
-        release: {
-          projectPath: f.cwd,
-          repository: f.path.join(f.cwd, ".git"),
-          branch: "interrupted-destroy",
-          headSha: f.parentSha,
-          threadIds: ["sub-c"],
-          ownerPid: process.pid,
-          ownerId: "previous-server-owner",
-        },
-      }),
-    );
-    const child = subagentShell({
-      id: "sub-c",
-      parentThreadId: "root",
-      rootThreadId: "root",
-      worktreePath: f.slot,
-      branch: "interrupted-destroy",
-      timestamp: "2026-01-02T00:00:00Z",
-    });
-    const context = yield* Layer.build(
-      StorageCleanup.layer.pipe(
-        Layer.provide(makeCleanupPorts({ cwd: f.cwd, driver: f.driver, threads: [child] })),
-      ),
-    ).pipe(Effect.provideService(ServerActivation, Effect.never));
-    const cleanup = Context.get(context, StorageCleanup.StorageCleanup);
-    const report = yield* cleanup.runNow;
-    assert.equal(report.counts.removed, 1, JSON.stringify(report.entries));
-    assert.isFalse(yield* f.fs.exists(f.slot));
-    assert.isTrue(
-      (yield* f.leases.releasedThread({ path: f.slot, threadId: "sub-c" }))?.record.returned,
-    );
-  }).pipe(Effect.provide(testLayer)),
+it.effect.each(["intact", "partial", "markerless", "repaired"] as const)(
+  "preserves a prior server's interrupted Treehouse checkout (%s)",
+  (state) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-01-01T00:00:00Z"));
+      const f = yield* fixture();
+      yield* TestClock.setTime(Date.parse("2026-01-10T00:00:00Z"));
+      const config = yield* ServerConfig.ServerConfig;
+      yield* f.settings.updateSettings(
+        yield* decodeSettingsPatch({ storageCleanup: { worktreeAfterDays: 1 } }),
+      );
+      yield* f.driver.createWorktree({
+        cwd: f.cwd,
+        refName: f.parentSha,
+        newRefName: "interrupted-destroy",
+        path: null,
+      });
+      yield* f.leases.bindThread({ path: f.slot, threadId: "sub-c", sequence: 1 });
+      const owned = yield* f.leases.read(f.slot);
+      assert.isNotNull(owned);
+      const owner = yield* ServerOwnership.acquireServerOwnership(
+        config.serverRuntimeStatePath,
+      ).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, f.root),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      yield* owner.publish(
+        yield* ServerRuntimeState.makePersistedServerRuntimeState({
+          config: { host: undefined, devUrl: undefined },
+          port: 1234,
+        }),
+      );
+      yield* f.fs.writeFileString(
+        owned!.recordPath,
+        JSON.stringify({
+          ...owned!.record,
+          pool: f.path.join(f.root, "pool"),
+          recovered: state === "repaired",
+          release:
+            state === "repaired"
+              ? undefined
+              : {
+                  projectPath: f.cwd,
+                  repository: f.path.join(f.cwd, ".git"),
+                  branch: "interrupted-destroy",
+                  headSha: f.parentSha,
+                  threadIds: ["sub-c"],
+                  ownerPid: process.pid,
+                  ownerId: "previous-server-owner",
+                },
+        }),
+      );
+      if (state === "partial") yield* f.fs.remove(f.path.join(f.slot, "file"));
+      if (state === "markerless") yield* f.fs.remove(f.path.join(f.slot, ".git"));
+      const child = subagentShell({
+        id: "sub-c",
+        parentThreadId: "root",
+        rootThreadId: "root",
+        worktreePath: f.slot,
+        branch: "interrupted-destroy",
+        timestamp: "2026-01-02T00:00:00Z",
+      });
+      const context = yield* Layer.build(
+        StorageCleanup.layer.pipe(
+          Layer.provide(makeCleanupPorts({ cwd: f.cwd, driver: f.driver, threads: [child] })),
+        ),
+      ).pipe(Effect.provideService(ServerActivation, Effect.never));
+      const cleanup = Context.get(context, StorageCleanup.StorageCleanup);
+      const report = yield* cleanup.runNow;
+      assert.equal(report.counts.removed, 0, JSON.stringify(report.entries));
+      assert.isTrue(yield* f.fs.exists(f.slot));
+      if (state === "repaired") yield* f.leases.assertThread({ path: f.slot, threadId: "sub-c" });
+      else
+        assert.isFalse(
+          (yield* f.leases.releasedThread({ path: f.slot, threadId: "sub-c" }))?.record.returned,
+        );
+    }).pipe(Effect.provide(testLayer)),
 );

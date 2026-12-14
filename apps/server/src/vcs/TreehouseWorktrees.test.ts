@@ -43,6 +43,7 @@ import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
+import { repairTreehouse } from "../cli/repairTreehouse.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import * as ServerRuntimeState from "../serverRuntimeState.ts";
 import { accessFixture, fixture, testLayer } from "./TreehouseWorktrees.testkit.ts";
@@ -828,15 +829,20 @@ describe("Treehouse worktrees", () => {
           yield* f.fs.readFileString(f.path.join(f.slot, ".env")),
           "synthetic expired private data",
         );
+        if (state === "failed-command") {
+          assert.isTrue(Result.isFailure(yield* f.leases.read(f.slot).pipe(Effect.result)));
+          assert.isFalse(
+            (yield* f.leases.releasedThread({ path: f.slot, threadId: "owner" }))?.record.returned,
+          );
+          return;
+        }
         assert.isUndefined((yield* f.leases.read(f.slot))?.record.release);
         if (state === "intent-sync-failure")
           expect(yield* f.fs.readFileString(f.path.join(f.root, "calls"))).not.toContain(
             `destroy ${f.slot}`,
           );
-        if (state === "old-binary" || state === "failed-command") {
-          yield* f.fs.remove(
-            f.path.join(f.root, state === "old-binary" ? "old-destroy" : "fail-destroy"),
-          );
+        if (state === "old-binary") {
+          yield* f.fs.remove(f.path.join(f.root, "old-destroy"));
           assert.isNull(yield* treehouse.destroyIdle(request));
           assert.isFalse(yield* f.fs.exists(f.slot));
         }
@@ -991,27 +997,28 @@ process.exit(1);
     }).pipe(provide),
   );
 
-  it.live.each(["dead-owner", "dead-owner-markerless", "live-owner"] as const)(
-    "resumes an interrupted destroy only after the previous server owner exits (%s)",
+  it.live.each([
+    "repair",
+    "live-server",
+    "live-owner",
+    "busy",
+    "late-use",
+    "staged",
+    "modified",
+    "changed-branch",
+    "changed-list",
+    "markerless",
+    "wrong-generation",
+  ] as const)(
+    "only restores reviewed deletions on an idle matching interrupted checkout (%s)",
     (state) =>
       Effect.gen(function* () {
         const f = yield* accessFixture();
         const config = yield* ServerConfig.ServerConfig;
         const owned = yield* f.leases.read(f.slot);
         assert.isNotNull(owned);
-        const owner = yield* ServerOwnership.acquireServerOwnership(
-          config.serverRuntimeStatePath,
-        ).pipe(
-          Effect.provideService(HostProcess.HomeDirectory, f.root),
-          Effect.provideService(HostProcess.Environment, {}),
-        );
-        yield* owner.publish(
-          yield* ServerRuntimeState.makePersistedServerRuntimeState({
-            config: { host: undefined, devUrl: undefined },
-            port: 1234,
-          }),
-        );
-        const deadOwner = state !== "live-owner";
+        if (state === "live-server")
+          yield* ServerOwnership.holdServerOwnershipLock(config.serverRuntimeStatePath);
         yield* f.fs.writeFileString(
           owned!.recordPath,
           JSON.stringify({
@@ -1023,28 +1030,54 @@ process.exit(1);
               branch: "access-owner",
               headSha: f.parentSha,
               threadIds: [f.context.threadId],
-              ownerPid: deadOwner ? process.pid : process.ppid,
-              ...(deadOwner ? { ownerId: "previous-server-owner" } : {}),
+              ownerPid: state === "live-owner" ? process.pid : 2147483647,
             },
           }),
         );
-        // The previous removal got as far as deleting the checkout's Git marker.
-        if (state === "dead-owner-markerless") yield* f.fs.remove(f.path.join(f.slot, ".git"));
-        const result = yield* f.treehouse.resumeInterruptedDestroy({
+        const file = f.path.join(f.slot, "file");
+        const secret = f.path.join(f.slot, ".env");
+        yield* f.fs.writeFileString(f.path.join(f.cwd, ".git", "info", "exclude"), ".env\n");
+        yield* f.fs.writeFileString(secret, "keep");
+        if (state === "busy" || state === "late-use")
+          yield* f.fs.writeFileString(f.path.join(f.root, state), "");
+        if (state === "changed-branch")
+          yield* f.git({ cwd: f.slot, args: ["switch", "-c", "different"] });
+        if (state === "staged" || state === "modified") yield* f.fs.writeFileString(file, "local");
+        if (state === "staged") yield* f.git({ cwd: f.slot, args: ["add", "file"] });
+        if (state !== "modified") yield* f.fs.remove(file);
+        if (state === "markerless") yield* f.fs.remove(f.path.join(f.slot, ".git"));
+        const result = yield* repairTreehouse({
           path: f.slot,
-          leaseId: owned!.record.lease.lease_id,
-        });
-        if (deadOwner) {
-          expect(result).toEqual({ kind: "removed", repositoryPath: f.cwd });
-          expect(yield* f.fs.exists(f.slot)).toBe(false);
-          const released = yield* f.leases.releasedThread({
-            path: f.slot,
-            threadId: f.context.threadId,
-          });
-          expect(released?.record.returned).toBe(true);
+          threadId: f.context.threadId,
+          branch: "access-owner",
+          head: f.parentSha,
+          leaseId: state === "wrong-generation" ? "f".repeat(32) : owned!.record.lease.lease_id,
+          missingSha256:
+            state === "changed-list"
+              ? "0".repeat(64)
+              : "665b9b46b49bbf8a926dd2b17751fa203125e3efaf20830f005b29e5cc268ee5",
+        }).pipe(
+          Effect.provideService(TreehouseLeases.TreehouseLeaseStore, f.leases),
+          Effect.provideService(HostProcess.HomeDirectory, f.root),
+          Effect.result,
+        );
+        expect(yield* f.fs.readFileString(secret)).toBe("keep");
+        if (state === "repair") {
+          expect(result).toMatchObject({ _tag: "Success", success: 1 });
+          expect(yield* f.fs.readFileString(file)).toBe("parent\n");
+          yield* f.leases.assertThread({ path: f.slot, threadId: f.context.threadId });
+          expect(
+            yield* f.leases.operationGeneration({ path: f.slot, threadId: f.context.threadId }),
+          ).toEqual(f.context.generation);
         } else {
-          expect(result.kind).toBe("skipped");
-          expect(yield* f.fs.exists(f.slot)).toBe(true);
+          expect(result._tag).toBe("Failure");
+          if (state === "modified") expect(yield* f.fs.readFileString(file)).toBe("local");
+          else if (state === "late-use") expect(yield* f.fs.readFileString(file)).toBe("parent\n");
+          else expect(yield* f.fs.exists(file)).toBe(false);
+          expect(
+            (yield* f.leases.releasedThread({ path: f.slot, threadId: f.context.threadId }))?.record
+              .returned,
+          ).toBe(false);
         }
       }).pipe(provide),
   );

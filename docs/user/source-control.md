@@ -82,7 +82,22 @@ The cleanup report records removed checkouts and estimated recovered bytes for t
 generation. A normal return does not delete the pool directory or recover its disk space. Explicit
 removal still refuses while a nondeleted thread references the checkout. Returns and expiry deletion
 check the exact lease ID, never override live processes, and never fall back to Git removal.
-Interrupted operations with unverified ownership still require operator verification.
+If cleanup stops halfway through, restarting T3 does not retry deletion. T3 blocks access to the
+checkout until you verify what remains.
+
+### Recover an interrupted Treehouse checkout
+
+Stop T3 on the host and confirm no other process uses the checkout. Review `git status --ignored`
+and `git ls-files --deleted` in the checkout. Continue only if the missing tracked files are the
+ones you want back. T3 can restore their committed versions, not unpublished edits or deleted
+ignored files.
+
+On a macOS or Linux host, run `t3 repair-treehouse --help` for the required identifiers. Use the
+original lease ID, a bound thread ID, the absolute checkout path, branch and full commit SHA. For
+`--missing-sha256`, use the SHA-256 of the exact `git ls-files --deleted -z` output you reviewed,
+including the NUL separators. The command refuses other Git changes or a mismatched lease. It
+leaves existing files alone. If repair stops partway, review the remaining paths again before
+retrying. A repaired checkout stays exempt from automatic cleanup until explicitly returned.
 
 T3 keeps lease identities, thread bindings, and live-use pins under `treehouse-leases` in its
 userdata directory, never inside the Treehouse pool. Keep T3 home outside the pool and retain

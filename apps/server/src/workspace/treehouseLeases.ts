@@ -57,6 +57,8 @@ const Record = Schema.Struct({
   binary: Schema.String,
   pool: Schema.optional(Schema.String),
   returned: Schema.Boolean,
+  // The original expiry deadline may already have passed. Require an explicit return.
+  recovered: Schema.optional(Schema.Boolean),
   release: Schema.optional(Release),
 });
 const Index = Schema.Array(Schema.Struct({ path: Schema.String, pool: Schema.String }));
@@ -104,11 +106,14 @@ export class TreehouseLeaseError extends Schema.TaggedError<TreehouseLeaseError>
       "missing",
       "update-required",
       "resume-incomplete",
+      "repair-blocked",
     ]),
+    detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    if (this.reason === "repair-blocked") return `Treehouse repair blocked: ${this.detail}`;
     if (this.reason === "resume-incomplete")
       return `An interrupted workspace resume at ${this.path} needs allocation ownership verification. T3 preserves the reservation and any partial checkout instead of allocating again.`;
     return `Treehouse workspace ${this.path} is unavailable (${this.reason}). T3 retains its ownership records rather than using or deleting an unverified slot.`;
@@ -116,7 +121,7 @@ export class TreehouseLeaseError extends Schema.TaggedError<TreehouseLeaseError>
 }
 export const isTreehouseLeaseError = Schema.is(TreehouseLeaseError);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-const encodeRelease = Schema.encodeEffect(Schema.fromJsonString(Release));
+const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(Record));
 const decodeLeaseId = Schema.decodeEffect(LeaseId);
 const isLeaseId = Schema.is(LeaseId);
 const metadataError = (input: { path: string; cause: unknown }) =>
@@ -220,7 +225,6 @@ export class TreehouseLeaseStore extends Context.Service<
       resume?: Owned;
     }) => Effect.Effect<void, TreehouseLeaseError>;
     readonly markReturned: (owned: Owned) => Effect.Effect<void, TreehouseLeaseError>;
-    readonly cancelCleanupReturn: (owned: Owned) => Effect.Effect<void, TreehouseLeaseError>;
     readonly withLock: <A, E, R>(input: {
       path: string;
       effect: Effect.Effect<A, E, R>;
@@ -266,10 +270,14 @@ export class TreehouseLeaseStore extends Context.Service<
     readonly beginCleanupReturn: (
       input: TreehouseCleanupReturnOptions,
     ) => Effect.Effect<Owned, TreehouseLeaseError>;
-    readonly readInterruptedCleanup: (input: {
+    readonly repairInterruptedCleanup: <A, E, R>(input: {
       readonly path: string;
       readonly leaseId: string;
-    }) => Effect.Effect<Owned | null, TreehouseLeaseError>;
+      readonly threadId: string;
+      readonly restore: (
+        record: typeof Record.Type & { release: typeof Release.Type },
+      ) => Effect.Effect<A, E, R>;
+    }) => Effect.Effect<A, E | TreehouseLeaseError, R>;
     readonly beginResume: (input: {
       readonly owned: Owned;
       readonly holder: string;
@@ -1034,6 +1042,11 @@ const make = Effect.gen(function* () {
             path: input.owned.record.lease.path,
             reason: "unknown-lease",
           });
+        if (owned.record.recovered)
+          return yield* new TreehouseLeaseError({
+            path: owned.record.lease.path,
+            reason: "in-use",
+          });
         // Only whole-checkout expiry removal may discard the trusted seed inventory.
         const slot = yield* inspect(owned.record.lease.path);
         if (!input.discardLocalFiles && slot?.seeded_paths?.length)
@@ -1077,74 +1090,78 @@ const make = Effect.gen(function* () {
           Effect.mapError((cause) => metadataError({ path: input.owned.record.lease.path, cause })),
         ),
     ),
-    readInterruptedCleanup: Effect.fn("TreehouseLeases.readInterruptedCleanup")(
-      function* (input) {
-        const slot = yield* inspect(input.path);
-        if (
-          slot === null ||
-          !slot.lease_holder.startsWith("t3-code:") ||
-          slot.lease_id !== input.leaseId
-        )
-          return null;
-        const current = yield* readRecord(input.leaseId);
-        const release = current.record.release;
-        if (
-          current.record.returned ||
-          release === undefined ||
-          release.resuming ||
-          release.replacement !== undefined ||
-          current.record.lease.path !== path.resolve(slot.path) ||
-          current.record.lease.lease_holder !== slot.lease_holder
-        )
-          return null;
-        const owner = yield* useOwner();
-        const runtime = owner.runtime;
-        // Same liveness fence as use pins: only a confirmed exited/prior server's cleanup intent can be resumed.
-        let exited =
-          Option.isSome(runtime) &&
-          release.ownerPid !== undefined &&
-          release.ownerId !== undefined &&
-          release.ownerId.length > 0 &&
-          release.ownerId !== runtime.value.ownerId;
-        if (!exited && release.ownerPid !== undefined && release.ownerPid !== owner.pid)
-          exited = !isProcessAlive(release.ownerPid);
-        if (
-          !exited &&
-          release.ownerPid === undefined &&
-          release.ownerId === undefined &&
-          Option.isSome(runtime)
-        ) {
-          const startedAt = Date.parse(runtime.value.startedAt);
-          const modified = (yield* fs.stat(current.recordPath)).mtime;
-          exited = Option.exists(modified, (time) => time.getTime() < startedAt);
-        }
-        if (!exited) return null;
-        yield* assertUnused({ owned: current, allowedThreadIds: release.threadIds });
-        const pool =
-          current.record.pool ??
-          (yield* readIndex()).find((entry) => entry.path === current.record.lease.path)?.pool;
-        if (pool === undefined)
-          return yield* new TreehouseLeaseError({
-            path: current.record.lease.path,
-            reason: "metadata",
-          });
-        const updated = {
-          ...current,
-          record: {
-            ...current.record,
-            pool,
-            release: {
-              ...release,
-              ownerPid: owner.pid,
-              ...(Option.isSome(runtime) ? { ownerId: runtime.value.ownerId } : {}),
+    repairInterruptedCleanup: Effect.fn("TreehouseLeases.repairInterruptedCleanup")((input) =>
+      withLock({
+        path: input.path,
+        effect: Effect.gen(function* () {
+          const verify = Effect.fn("TreehouseLeases.verifyRepair")(
+            function* () {
+              const slot = yield* inspect(input.path);
+              const owned = yield* readRecord(input.leaseId);
+              const { release, lease, pool } = owned.record;
+              if (
+                slot === null ||
+                slot.path !== input.path ||
+                lease.path !== input.path ||
+                slot.lease_id !== input.leaseId ||
+                !slot.lease_holder.startsWith("t3-code:") ||
+                slot.lease_holder !== lease.lease_holder ||
+                slot.leased_at !== lease.leased_at ||
+                pool === undefined ||
+                (yield* treehousePoolForPath(input.path)) !== pool ||
+                !(yield* readIndex()).some(
+                  (entry) => entry.path === input.path && entry.pool === pool,
+                ) ||
+                owned.record.returned ||
+                !release ||
+                release.resuming ||
+                release.resume ||
+                release.replacement ||
+                !release.threadIds.includes(input.threadId)
+              )
+                return yield* new TreehouseLeaseError({
+                  path: input.path,
+                  reason: "unknown-lease",
+                });
+              if (!release.ownerPid || isProcessAlive(release.ownerPid))
+                return yield* new TreehouseLeaseError({ path: input.path, reason: "in-use" });
+              yield* assertUnused({ owned, allowedThreadIds: release.threadIds });
+              for (const id of release.threadIds) {
+                const binding = yield* readBinding(id);
+                if (
+                  binding?.leaseId !== input.leaseId ||
+                  binding.path !== input.path ||
+                  (id === input.threadId && !binding.active)
+                )
+                  return yield* new TreehouseLeaseError({
+                    path: input.path,
+                    reason: "stale-binding",
+                  });
+              }
+              return { ...owned.record, release };
             },
-          },
-        };
-        yield* writeJson({ target: updated.recordPath, value: updated.record, durable: true });
-        return updated;
-      },
-      (effect, input) =>
-        effect.pipe(Effect.mapError((cause) => metadataError({ path: input.path, cause }))),
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+            (effect) =>
+              effect.pipe(Effect.mapError((cause) => metadataError({ path: input.path, cause }))),
+          );
+          const before = yield* verify();
+          const result = yield* input.restore(before);
+          const after = yield* verify();
+          if (
+            (yield* encodeRecord(before).pipe(Effect.orDie)) !==
+            (yield* encodeRecord(after).pipe(Effect.orDie))
+          )
+            return yield* new TreehouseLeaseError({ path: input.path, reason: "stale-binding" });
+          const root = yield* location();
+          yield* writeJson({
+            target: path.join(root, "leases", `${input.leaseId}.json`),
+            value: { ...after, release: undefined, recovered: true },
+            durable: true,
+          }).pipe(Effect.mapError((cause) => metadataError({ path: input.path, cause })));
+          return result;
+        }),
+      }),
     ),
     register: Effect.fn("TreehouseLeases.register")(
       function* (input) {
@@ -1222,32 +1239,6 @@ const make = Effect.gen(function* () {
       },
       (effect, input) =>
         effect.pipe(Effect.mapError((cause) => metadataError({ path: input.lease.path, cause }))),
-    ),
-    cancelCleanupReturn: Effect.fn("TreehouseLeases.cancelCleanupReturn")(
-      function* (owned) {
-        const slot = yield* inspect(owned.record.lease.path);
-        const current = yield* readRecord(owned.record.lease.lease_id);
-        const { release, ...record } = current.record;
-        if (
-          slot?.lease_id !== owned.record.lease.lease_id ||
-          slot.lease_holder !== owned.record.lease.lease_holder ||
-          current.record.returned ||
-          release === undefined ||
-          owned.record.release === undefined ||
-          release.resuming ||
-          release.replacement !== undefined ||
-          (yield* encodeRelease(release)) !== (yield* encodeRelease(owned.record.release))
-        )
-          return yield* new TreehouseLeaseError({
-            path: owned.record.lease.path,
-            reason: "unknown-lease",
-          });
-        yield* writeJson({ target: current.recordPath, value: record });
-      },
-      (effect, owned) =>
-        effect.pipe(
-          Effect.mapError((cause) => metadataError({ path: owned.record.lease.path, cause })),
-        ),
     ),
     markReturned: Effect.fn("TreehouseLeases.markReturned")(
       function* (owned) {

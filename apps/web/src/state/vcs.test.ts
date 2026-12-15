@@ -84,9 +84,10 @@ describe("chatGitStatusAtom", () => {
     expect(scoped).not.toBeNull();
     expect(scoped).not.toBe(raw);
     const registry = AtomRegistry.make();
-    expect(registry.get(scoped!)).toEqual(
-      AsyncResult.success({ cwd: "/pool/2", workspace: context }),
-    );
+    expect(AsyncResult.getOrElse(registry.get(scoped!), () => null)).toEqual({
+      cwd: "/pool/2",
+      workspace: context,
+    });
     registry.dispose();
   });
 });

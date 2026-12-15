@@ -7,6 +7,7 @@ import { m } from "../i18n/messages";
 import {
   isAtomCommandInterrupted,
   executeAtomQuery,
+  scopeWorkspaceQuery,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -98,6 +99,7 @@ import { openTerminalLinkInPreview } from "./preview/openTerminalLinkInPreview";
 import { useOpenInSystemBrowser } from "../browser/useOpenInSystemBrowser";
 import { terminalInputWriter } from "./terminal/terminalInputWriter";
 import { useAtomCommand } from "../state/use-atom-command";
+import { useWorkspaceAvailability, useWorkspaceSource } from "../workspaceContext";
 import { preventTerminalCloseShortcut } from "../lib/terminalCloseShortcut";
 import { observeResize } from "../lib/observeResize";
 import { threadShortcutContext } from "./Sidebar.logic";
@@ -555,18 +557,30 @@ function TerminalSessionViewport({
   // The hovered candidate's readings, longest first.
   const [hoveredLink, setHoveredLink] = useState<ReadonlyArray<string> | null>(null);
   const metadataThreadRef = useContext(FileMetadataThreadContext);
+  const workspaceSource = useWorkspaceSource();
+  const workspaceAvailability = useWorkspaceAvailability();
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const hostname = serverConfig?.hostname;
   const readHostname = useEffectEvent(() => hostname);
+  const scopedMetadataQuery = (text: string) => {
+    const raw = getFileMetadataQueryAtom(
+      environmentId,
+      resolveTerminalLinkTarget(text, cwd, hostname),
+      cwd,
+      metadataThreadRef,
+    );
+    return workspaceSource === null
+      ? raw
+      : scopeWorkspaceQuery({
+          atom: raw,
+          environmentId: workspaceSource.environmentId,
+          threadId: workspaceSource.threadId,
+          root: workspaceSource.root,
+          availability: workspaceAvailability,
+        });
+  };
   const linkMetadataQueries = (hoveredLink ?? []).map((text) =>
-    canOpenHostEditor && canReadFilesystem
-      ? getFileMetadataQueryAtom(
-          environmentId,
-          resolveTerminalLinkTarget(text, cwd, hostname),
-          cwd,
-          metadataThreadRef,
-        )
-      : null,
+    canOpenHostEditor && canReadFilesystem ? scopedMetadataQuery(text) : null,
   );
   const canActivateTerminalLink = useEffectEvent((text: string) => {
     if (isTerminalUrl(text)) return true;
@@ -595,12 +609,7 @@ function TerminalSessionViewport({
       !readEnvironmentScope(environmentId, AuthFilesystemReadScope)
     )
       return false;
-    const query = getFileMetadataQueryAtom(
-      environmentId,
-      resolveTerminalLinkTarget(text, cwd, hostname),
-      cwd,
-      metadataThreadRef,
-    );
+    const query = scopedMetadataQuery(text);
     if (!query) return false;
     const result = await executeAtomQuery(appAtomRegistry, query, { reportFailure: false });
     return (

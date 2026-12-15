@@ -52,6 +52,9 @@ vi.mock("./use-selected-thread-worktree", () => ({
     selectedThreadWorktreePath: null,
   }),
 }));
+vi.mock("./workspace-access", () => ({
+  useScopedVcsRevalidationTarget: (target: unknown) => target,
+}));
 vi.mock("./queries", () => ({
   useBranches: () => ({ data: { refs: state.cachedRefs }, refresh: () => {} }),
 }));

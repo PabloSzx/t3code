@@ -2,7 +2,9 @@ import { vi } from "vite-plus/test";
 import {
   EnvironmentId,
   AuthSourceControlWriteScope,
+  ThreadId,
   WS_METHODS,
+  WORKSPACE_OPERATION_HEADER,
   type VcsListRefsInput,
   type VcsListRefsResult,
   type VcsStatusResult,
@@ -38,6 +40,7 @@ import type { RpcSession } from "../rpc/session.ts";
 import { createGitEnvironmentAtoms } from "./git.ts";
 
 import { createVcsEnvironmentAtoms, makeCachedVcsRefsChanges, resolveQuickAction } from "./vcs.ts";
+import { scopeWorkspaceQuery } from "./runtime.ts";
 import { invalidateVcsRefs, vcsRefsCacheStateAtom } from "./vcsRefInvalidation.ts";
 
 const TARGET = new PrimaryConnectionTarget({
@@ -347,6 +350,93 @@ describe("status subscriptions", () => {
         { cwd: "/repo", omitWorkingTreeFiles: true },
         { cwd: "/repo", omitWorkingTreeFiles: false },
       ]);
+    }),
+  );
+
+  it.effect("scopes VCS status subscriptions by workspace lease context and generation", () =>
+    Effect.gen(function* () {
+      const seenHeaders: Array<string | undefined> = [];
+      const seenCwds: Array<string> = [];
+      const client = {
+        [WS_METHODS.subscribeVcsStatus]: (
+          input: VcsStatusSubscriptionInput,
+          options?: { readonly headers?: Record<string, string> },
+        ) => {
+          seenCwds.push(input.cwd);
+          seenHeaders.push(options?.headers?.[WORKSPACE_OPERATION_HEADER]);
+          return Stream.concat(
+            Stream.make({
+              _tag: "snapshot" as const,
+              local: status({ refName: `branch:${input.cwd}` }),
+              remote: null,
+            }),
+            Stream.never,
+          );
+        },
+      } as unknown as WsRpcProtocolClient;
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: TARGET,
+        state: yield* SubscriptionRef.make(CONNECTED_CONNECTION_STATE),
+        session: yield* SubscriptionRef.make(Option.some(session(client))),
+        prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      });
+      const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+        followStream: (_environmentId, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      } as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      const atoms = createVcsEnvironmentAtoms(
+        Atom.runtime(
+          Layer.merge(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.succeed(Persistence.EnvironmentCacheStore, cacheWithRefs(Option.none())),
+          ),
+        ),
+      );
+      const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+        Effect.sync(() => value.dispose()),
+      );
+      const context = { threadId: ThreadId.make("thread-1"), generation: "a".repeat(32) };
+      const raw = atoms.status({
+        environmentId: TARGET.environmentId,
+        input: { cwd: "/pool/1" },
+      });
+      const scoped = scopeWorkspaceQuery({
+        atom: raw,
+        environmentId: TARGET.environmentId,
+        threadId: context.threadId,
+        root: "/pool/1",
+        availability: { state: "active", cwd: "/pool/2", context },
+      });
+      expect(scoped).not.toBeNull();
+      expect(scoped).not.toBe(raw);
+      expect(
+        scopeWorkspaceQuery({
+          atom: raw,
+          environmentId: TARGET.environmentId,
+          threadId: context.threadId,
+          root: "/pool/1",
+          availability: { state: "released", cwd: null },
+        }),
+      ).toBeNull();
+      const unmount = registry.mount(scoped!);
+      yield* Effect.addFinalizer(() => Effect.sync(unmount));
+      const received = yield* Effect.callback<VcsStatusResult>((resume) => {
+        const current = registry.get(scoped!);
+        if (AsyncResult.isSuccess(current)) return resume(Effect.succeed(current.value));
+        const cancel = registry.subscribe(scoped!, (result) => {
+          if (AsyncResult.isSuccess(result)) {
+            cancel();
+            resume(Effect.succeed(result.value));
+          }
+        });
+        return Effect.sync(cancel);
+      });
+      expect(received.refName).toBe("branch:/pool/2");
+      expect(seenCwds).toEqual(["/pool/2"]);
+      expect(seenHeaders).toEqual([JSON.stringify(context)]);
     }),
   );
 });

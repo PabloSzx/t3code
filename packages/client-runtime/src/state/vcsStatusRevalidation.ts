@@ -1,12 +1,18 @@
 // oxlint-disable effecttsgo/global-timers -- The wake debounce runs in an atom subscription, outside an Effect runtime.
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, WorkspaceOperationContext } from "@t3tools/contracts";
 import { Atom, type AtomRegistry } from "effect/reactivity";
 
-import { type AtomCommand, type AtomCommandResult, runAtomCommand } from "./runtime.ts";
+import {
+  type AtomCommand,
+  type AtomCommandResult,
+  type EnvironmentRpcTarget,
+  runAtomCommand,
+} from "./runtime.ts";
 
 export interface VcsStatusRevalidationTarget {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
+  readonly workspace?: WorkspaceOperationContext;
 }
 
 /**
@@ -18,27 +24,30 @@ export function createVcsStatusRevalidationAtomFamily<
   R,
   TInput extends { readonly cwd: string } = { readonly cwd: string },
 >(input: {
-  readonly refreshStatus: AtomCommand<
-    { readonly environmentId: EnvironmentId; readonly input: TInput },
-    R,
-    unknown
-  >;
+  readonly refreshStatus: AtomCommand<EnvironmentRpcTarget<TInput>, R, unknown>;
   readonly makeInput?: (cwd: string) => TInput;
   readonly connected?: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
   readonly subscribeWake?: (wake: () => void) => () => void;
   readonly wakeDebounceMs?: number;
   readonly onRefreshed?: (result: AtomCommandResult<R, unknown>) => void;
 }) {
-  const family = Atom.family((target: VcsStatusRevalidationTarget) => {
-    const { environmentId, cwd } = target;
-    const key = `${environmentId}:${cwd}`;
+  const family = Atom.family((key: string) => {
+    const [environmentId, cwd, workspace] = JSON.parse(key) as [
+      EnvironmentId,
+      string,
+      WorkspaceOperationContext | null,
+    ];
 
     const refresh = async (registry: AtomRegistry.AtomRegistry) => {
       const refreshInput = (input.makeInput?.(cwd) ?? { cwd }) as TInput;
       const result = await runAtomCommand(
         registry,
         input.refreshStatus,
-        { environmentId, input: refreshInput },
+        {
+          environmentId,
+          input: refreshInput,
+          ...(workspace == null ? {} : { workspace }),
+        },
         { reportFailure: false },
       );
       input.onRefreshed?.(result);
@@ -73,5 +82,7 @@ export function createVcsStatusRevalidationAtomFamily<
   });
   const idle = Atom.make<void>(undefined).pipe(Atom.withLabel("vcs-status-revalidation:idle"));
   return (target: VcsStatusRevalidationTarget | null): Atom.Atom<void> =>
-    target === null ? idle : family({ environmentId: target.environmentId, cwd: target.cwd });
+    target === null
+      ? idle
+      : family(JSON.stringify([target.environmentId, target.cwd, target.workspace ?? null]));
 }

@@ -277,10 +277,14 @@ export class TaskFolderCheckoutBlockedError extends Schema.TaggedError<TaskFolde
     worktreePath: Schema.String,
     /** The folder as the user knows it: relative to the thread's folder, empty for that folder itself. */
     folder: Schema.String,
+    missingGitDir: Schema.optionalKey(Schema.String),
   },
 ) {
   override get message(): string {
     const folder = this.folder === "" ? "The thread's folder" : `The ${this.folder} folder`;
+    if (this.missingGitDir) {
+      return `${folder} points to missing Git metadata at ${this.missingGitDir}. Preserve your files and restore the original repository before retrying.`;
+    }
     return `${folder} holds a separate checkout instead of the thread's worktree. Move it away and try again.`;
   }
 }
@@ -444,6 +448,13 @@ const make = Effect.gen(function* () {
 
   const exists = (target: string) =>
     fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
+  const missing = (target: string) =>
+    fileSystem.lstat(target).pipe(
+      Effect.match({
+        onSuccess: () => false,
+        onFailure: (error) => error.reason._tag === "NotFound",
+      }),
+    );
   const isRepository = (folder: string) => exists(path.join(folder, ".git"));
   const occupied = Effect.fnUntraced(function* (target: string) {
     if (!(yield* exists(target))) return false;
@@ -1880,30 +1891,37 @@ const make = Effect.gen(function* () {
     // A project that lays its own folder out rebuilds it; whatever is still missing after that
     // comes back as a plain checkout below.
     const config = yield* projectFile(taskFolder.projectRoot);
-    // A package manager may replace an excluded dependency's worktree with its own clone. The
-    // thread resumes without it instead of refusing the clone, unless the project tracks it by hand.
+    // An excluded dependency may have been replaced with a clone or retired from both
+    // locations. Keep explicit selections and preserve unrecognized worktree contents.
     const ignored = (config?.ignoreRepositories ?? []).map((entry) =>
       path.resolve(taskFolder.projectRoot, entry),
     );
-    const cloned = yield* Effect.filter(taskFolder.repositories, (repository) =>
+    const excluded = yield* Effect.filter(taskFolder.repositories, (repository) =>
       ignored.some((root) => isWithinRoot(path, repository.repositoryPath, root)) &&
       isWithinRoot(path, repository.repositoryPath, taskFolder.projectRoot) &&
       isWithinRoot(path, repository.worktreePath, taskFolder.projectPath)
         ? fileSystem.lstat(path.join(repository.worktreePath, ".git")).pipe(
             Effect.map((stat) => stat.type === "Directory"),
-            Effect.orElseSucceed(() => false),
+            Effect.catch((error) =>
+              error.reason._tag === "NotFound" && taskFolder.projectIsWorktree
+                ? Effect.all([
+                    missing(repository.worktreePath),
+                    missing(repository.repositoryPath),
+                  ]).pipe(Effect.map(([worktreeGone, sourceGone]) => worktreeGone && sourceGone))
+                : Effect.succeed(false),
+            ),
           )
         : Effect.succeed(false),
     );
     let repositories = taskFolder.repositories;
-    if (cloned.length > 0) {
+    if (excluded.length > 0) {
       const project = yield* readProject("create", taskFolder.projectId);
       const explicit = new Set(
         project.trackedFolders
           .filter((folder) => !folder.discovered)
           .map((folder) => path.resolve(folder.path)),
       );
-      const stale = cloned.filter(
+      const stale = excluded.filter(
         (repository) => !explicit.has(path.resolve(repository.repositoryPath)),
       );
       if (stale.length > 0) {
@@ -1940,7 +1958,9 @@ const make = Effect.gen(function* () {
       if (yield* isRepository(checkout.worktreePath)) {
         // Another checkout in its place is not the thread's: resuming there would work on it.
         if ((yield* linkedGitDir(checkout)) !== null) return;
+        const pointer = yield* gitDirPointer(checkout.worktreePath);
         return yield* new TaskFolderCheckoutBlockedError({
+          ...(pointer !== null && (yield* missing(pointer)) ? { missingGitDir: pointer } : {}),
           worktreePath: checkout.worktreePath,
           folder: isWithinRoot(path, checkout.worktreePath, taskFolder.projectPath)
             ? path.relative(taskFolder.projectPath, checkout.worktreePath)

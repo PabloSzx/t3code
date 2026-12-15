@@ -373,6 +373,48 @@ it.live("puts a clone the project ignores inside the project's worktree", () =>
   ),
 );
 
+it.live(
+  "preserves a dangling nested checkout and forgets it only after exclusion and removal",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        const project = yield* repository("p");
+        const lib = yield* repository("p/lib");
+        state.workspaceRoot = project;
+        state.trackedFolders = tracked(lib);
+        const { taskFolder } = yield* create("feature");
+        const folders = yield* TaskFolders.TaskFolders;
+        const nested = path.join(taskFolder.root, "lib");
+        const restore = () =>
+          folders.restore({
+            taskFolder,
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: () => Effect.fail({ message: "recreation requested" }),
+          });
+        yield* fileSystem.writeFileString(path.join(nested, "draft"), "keep");
+        yield* fileSystem.rename(lib, path.join(tmp, "retired"));
+        yield* fileSystem.writeFileString(
+          path.join(project, "t3.json"),
+          JSON.stringify({ ignoreRepositories: ["lib"] }),
+        );
+        assert.include((yield* restore().pipe(Effect.flip)).message, "missing Git metadata");
+        assert.equal(yield* fileSystem.readFileString(path.join(nested, "draft")), "keep");
+        yield* fileSystem.rename(nested, path.join(tmp, "saved"));
+        assert.equal((yield* restore().pipe(Effect.flip)).message, "recreation requested");
+        assert.deepEqual(
+          (yield* folders.find(taskFolder.root))?.repositories,
+          taskFolder.repositories,
+        );
+        state.trackedFolders = [];
+        yield* restore();
+        assert.deepEqual((yield* folders.find(taskFolder.root))?.repositories, []);
+        assert.isFalse(yield* fileSystem.exists(nested));
+      }),
+    ),
+);
+
 it.live("adopts the checkouts a project's own layout command makes, and runs its teardown", () =>
   withState((state) =>
     Effect.gen(function* () {

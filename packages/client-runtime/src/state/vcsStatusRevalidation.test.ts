@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -84,11 +84,13 @@ describe("createVcsStatusRevalidationAtomFamily", () => {
       makeInput: (cwd) => ({ cwd, omitResult: true as const }),
     });
     const registry = AtomRegistry.make();
-    const unmount = registry.mount(family({ environmentId, cwd: "/repo" }));
+    const workspace = { threadId: ThreadId.make("thread-1"), generation: "a".repeat(32) };
+    const unmount = registry.mount(family({ environmentId, cwd: "/repo", workspace }));
     expect(run).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith(expect.anything(), {
       environmentId,
       input: { cwd: "/repo", omitResult: true },
+      workspace,
     });
     unmount();
     registry.dispose();

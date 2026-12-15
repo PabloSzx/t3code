@@ -369,8 +369,11 @@ export function createVcsEnvironmentAtoms<R, E>(
     includeRemote: mode.startsWith("full:"),
     includeFiles: mode.endsWith(":files"),
   });
-  const statusKey = (environmentId: EnvironmentId, cwd: string) =>
-    JSON.stringify([environmentId, cwd]);
+  const statusKey = (
+    environmentId: EnvironmentId,
+    cwd: string,
+    workspace?: WorkspaceOperationContext,
+  ) => JSON.stringify([environmentId, cwd, workspace ?? null]);
   type StatusModeState = {
     readers: number;
     remote: number;
@@ -446,7 +449,8 @@ export function createVcsEnvironmentAtoms<R, E>(
         Effect.gen(function* () {
           const registry = yield* AtomRegistry.AtomRegistry;
           const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-          const key = statusKey(supervisor.target.environmentId, cwd);
+          const workspace = yield* WorkspaceOperation;
+          const key = statusKey(supervisor.target.environmentId, cwd, workspace);
           const state = statusModeFor(registry, key);
           return SubscriptionRef.changes(state.desiredMode).pipe(
             Stream.changes,
@@ -487,8 +491,16 @@ export function createVcsEnvironmentAtoms<R, E>(
   });
   const statusReader = Atom.family((presenceKey: string) => {
     const [, key] = JSON.parse(presenceKey) as [StatusMode, string];
-    const [environmentId, cwd] = JSON.parse(key) as [EnvironmentId, string];
-    const stream = statusStream({ environmentId, input: { cwd } });
+    const [environmentId, cwd, workspace] = JSON.parse(key) as [
+      EnvironmentId,
+      string,
+      WorkspaceOperationContext | null,
+    ];
+    const stream = statusStream({
+      environmentId,
+      input: { cwd },
+      ...(workspace == null ? {} : { workspace }),
+    });
     return Atom.transform(
       stream,
       (get) => {
@@ -498,6 +510,25 @@ export function createVcsEnvironmentAtoms<R, E>(
       { initialValueTarget: stream },
     ).pipe(Atom.withLabel(`environment-data:vcs:status:${presenceKey}`));
   });
+  const status = (
+    target: EnvironmentRpcTarget<EnvironmentRpcInput<typeof WS_METHODS.subscribeVcsStatus>>,
+  ) => {
+    const mode = encodeStatusMode(
+      target.input.includeRemote !== false,
+      target.input.omitWorkingTreeFiles === false,
+    );
+    const reader = (
+      next: EnvironmentRpcTarget<EnvironmentRpcInput<typeof WS_METHODS.subscribeVcsStatus>>,
+    ) =>
+      statusReader(
+        JSON.stringify([mode, statusKey(next.environmentId, next.input.cwd, next.workspace)]),
+      );
+    return registerWorkspaceQuery({
+      atom: reader(target),
+      target,
+      bind: (captured) => reader({ ...target, ...captured }),
+    });
+  };
 
   return {
     listRefs,
@@ -527,17 +558,7 @@ export function createVcsEnvironmentAtoms<R, E>(
       scheduler: vcsCommandScheduler,
       concurrency: vcsCommandConcurrency,
     }),
-    status: (target: {
-      readonly environmentId: EnvironmentId;
-      readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeVcsStatus>;
-    }) => {
-      const key = statusKey(target.environmentId, target.input.cwd);
-      const mode = encodeStatusMode(
-        target.input.includeRemote !== false,
-        target.input.omitWorkingTreeFiles === false,
-      );
-      return statusReader(JSON.stringify([mode, key]));
-    },
+    status,
     pull: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:pull",
       tag: WS_METHODS.vcsPull,

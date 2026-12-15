@@ -1,3 +1,4 @@
+import { registerWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
 import {
   createVcsActionManager,
   createVcsEnvironmentAtoms,
@@ -24,7 +25,12 @@ const statusWithEquality = Atom.family((status: ReturnType<typeof vcs.status>) =
 
 export const vcsEnvironment = {
   ...vcs,
-  status: (target: Parameters<typeof vcs.status>[0]) => statusWithEquality(vcs.status(target)),
+  status: (target: Parameters<typeof vcs.status>[0]) =>
+    registerWorkspaceQuery({
+      atom: statusWithEquality(vcs.status(target)),
+      target,
+      bind: (captured) => statusWithEquality(vcs.status({ ...target, ...captured })),
+    }),
 };
 export const vcsActionManager = createVcsActionManager(connectionAtomRuntime);
 

@@ -203,7 +203,7 @@ import {
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { type LegendListRef } from "@legendapp/list/react";
 import { useWorkspaceRevision } from "../hooks/useWorkspaceRevision";
-import { WorkspaceContext } from "../workspaceContext";
+import { useScopedWorkspaceQuery, WorkspaceContext } from "../workspaceContext";
 import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -2001,6 +2001,7 @@ function ChatViewContent({
           environmentId,
           input: { cwd: gitStatusCwd },
         });
+  const scopedGitStatusAtom = useScopedWorkspaceQuery(gitStatusAtom);
   const workspaceRevision = useWorkspaceRevision({
     threadKey: activeThreadKey,
     // A running thread can change the workspace after this visit's reads began.
@@ -2018,12 +2019,12 @@ function ChatViewContent({
       : `${environmentId}\u0000${gitStatusCwd}\u0000${workspaceRevision.revision}`;
   const gitStatusQuery = {
     data: useAtomValue(
-      gitStatusAtom
+      scopedGitStatusAtom
         ? chatGitStatusAtom(
             workspaceRevision.pending
-              ? revisionedQuery(gitStatusAtom, undefined, { startedUnder: gitStatusRevision })
+              ? revisionedQuery(scopedGitStatusAtom, undefined, { startedUnder: gitStatusRevision })
               : revisionedQuery(
-                  gitStatusAtom,
+                  scopedGitStatusAtom,
                   workspaceMutationId === null ? undefined : gitStatusRevision,
                 ),
           )

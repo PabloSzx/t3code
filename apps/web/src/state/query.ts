@@ -111,7 +111,8 @@ export function environmentQueryDataAtom<A, E>(
 export function useEnvironmentQueryData<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
 ): A | null {
-  return useAtomValue(environmentQueryDataAtom<A, E>(atom ?? EMPTY_ASYNC_RESULT_ATOM));
+  const scopedAtom = useScopedWorkspaceQuery(atom);
+  return useAtomValue(environmentQueryDataAtom<A, E>(scopedAtom ?? EMPTY_ASYNC_RESULT_ATOM));
 }
 
 type QueryResultAtom = Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>;

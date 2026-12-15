@@ -41,6 +41,7 @@ import {
 } from "./use-vcs-action-state";
 import { useThreadSelection } from "./use-thread-selection";
 import { useSelectedThreadWorktree } from "./use-selected-thread-worktree";
+import { useScopedVcsRevalidationTarget } from "./workspace-access";
 
 function refreshFailureMessage(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
@@ -179,13 +180,12 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
     return result.value;
   };
 
-  useAtomMount(
-    selectedThreadStatusRevalidation(
-      selectedThread && selectedThreadProject && selectedThreadCwd
-        ? { environmentId: selectedThread.environmentId, cwd: selectedThreadCwd }
-        : null,
-    ),
+  const revalidationTarget = useScopedVcsRevalidationTarget(
+    selectedThread && selectedThreadProject && selectedThreadCwd
+      ? { environmentId: selectedThread.environmentId, cwd: selectedThreadCwd }
+      : null,
   );
+  useAtomMount(selectedThreadStatusRevalidation(revalidationTarget));
 
   const runSelectedThreadGitMutation = async <T, E>(
     operation: VcsActionOperation,

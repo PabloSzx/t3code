@@ -22,7 +22,7 @@ import {
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
-  type GitCommandError,
+  GitCommandError,
   type GitManagerServiceError,
   TaskFolderError,
   ThreadId,
@@ -71,6 +71,8 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as TreehouseLeases from "../workspace/treehouseLeases.ts";
+import * as WorkspaceAccess from "../workspace/WorkspaceAccess.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -334,9 +336,33 @@ const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const workspaceAccess = yield* WorkspaceAccess.WorkspaceAccess.pipe(
+    Effect.provide(WorkspaceAccess.layer),
+  );
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const withThreadWorkspace = <A, E, R>(
+    threadId: ThreadId,
+    cwd: string,
+    effect: Effect.Effect<A, E, R>,
+    targets: ReadonlyArray<string> = [],
+  ) => workspaceAccess.useThread({ threadId, cwd, targets, effect });
+
+  const mapWorkspaceRenameError = (cwd: string) =>
+    Effect.mapError(
+      (cause: GitManagerServiceError | TaskFolderError | TreehouseLeases.TreehouseLeaseError) =>
+        TreehouseLeases.isTreehouseLeaseError(cause)
+          ? new GitCommandError({
+              operation: "ThreadLaunchService.workspaceAccess",
+              command: "workspace-access",
+              cwd,
+              detail: cause.message,
+              cause,
+            })
+          : cause,
+    );
+
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -1013,7 +1039,11 @@ const make = Effect.gen(function* () {
           branch ??
           (worktreePath === null
             ? null
-            : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
+            : yield* withThreadWorkspace(
+                threadId,
+                worktreePath,
+                git.currentBranch(worktreePath),
+              ).pipe(Effect.orElseSucceed(() => null)));
         yield* threads
           .dispatch({
             type: "thread.metadata.update",
@@ -1051,25 +1081,30 @@ const make = Effect.gen(function* () {
             : Fiber.join(branchName);
         branchRename = yield* generatedName.pipe(
           Effect.flatMap(({ branch: newBranch, exactName }) =>
-            Effect.suspend(
-              (): Effect.Effect<
-                { readonly branch: string },
-                GitManagerServiceError | TaskFolderError
-              > =>
-                createdTaskFolder === null
-                  ? git.renameBranch({
-                      cwd: worktreeCwd,
-                      oldBranch,
-                      newBranch,
-                      ...(exactName ? { exactName: true } : {}),
-                    })
-                  : taskFolders.renameBranch({
-                      root: createdTaskFolder,
-                      oldBranch,
-                      newBranch,
-                      ...(exactName ? { exactName: true } : {}),
-                    }),
+            withThreadWorkspace(
+              threadId,
+              worktreeCwd,
+              Effect.suspend(
+                (): Effect.Effect<
+                  { readonly branch: string },
+                  GitManagerServiceError | TaskFolderError
+                > =>
+                  createdTaskFolder === null
+                    ? git.renameBranch({
+                        cwd: worktreeCwd,
+                        oldBranch,
+                        newBranch,
+                        ...(exactName ? { exactName: true } : {}),
+                      })
+                    : taskFolders.renameBranch({
+                        root: createdTaskFolder,
+                        oldBranch,
+                        newBranch,
+                        ...(exactName ? { exactName: true } : {}),
+                      }),
+              ),
             ).pipe(
+              mapWorkspaceRenameError(worktreeCwd),
               // A cancel must see the renamed branch, or its cleanup deletes the old name.
               Effect.tap((renamed) =>
                 Effect.sync(() => {

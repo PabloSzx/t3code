@@ -87,6 +87,11 @@ import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useEnvironmentQuery } from "../../state/query";
+import {
+  useScopedVcsRevalidationTarget,
+  useScopedWorkspaceQuery,
+  type WorkspaceSource,
+} from "../../workspaceContext";
 import { threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
@@ -898,15 +903,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     leaseLiveStatus && (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
       ? { environmentId: thread.environmentId, cwd: gitCwd }
       : null;
-  const gitStatus = useEnvironmentQuery(
+  const rowWorkspaceSource: WorkspaceSource | null =
+    branchTarget === null
+      ? null
+      : { environmentId: thread.environmentId, threadId: thread.id, root: branchTarget.cwd };
+  const branchAtom = useScopedWorkspaceQuery(
     branchTarget === null
       ? null
       : vcsEnvironment.branch({
           environmentId: branchTarget.environmentId,
           input: { cwd: branchTarget.cwd },
         }),
+    rowWorkspaceSource,
   );
-  useAtomMount(vcsBranchRevalidation(branchTarget));
+  const gitStatus = useEnvironmentQuery(branchAtom);
+  const revalidationTarget = useScopedVcsRevalidationTarget(branchTarget, rowWorkspaceSource);
+  useAtomMount(vcsBranchRevalidation(revalidationTarget));
   const visibleGitStatus = useRetainedValue(
     JSON.stringify([thread.environmentId, gitCwd]),
     gitStatus.data,
@@ -2317,15 +2329,22 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
     leaseLiveStatus && (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
       ? { environmentId: thread.environmentId, cwd: gitCwd }
       : null;
-  const gitStatus = useEnvironmentQuery(
+  const rowWorkspaceSource: WorkspaceSource | null =
+    branchTarget === null
+      ? null
+      : { environmentId: thread.environmentId, threadId: thread.id, root: branchTarget.cwd };
+  const branchAtom = useScopedWorkspaceQuery(
     branchTarget === null
       ? null
       : vcsEnvironment.branch({
           environmentId: branchTarget.environmentId,
           input: { cwd: branchTarget.cwd },
         }),
+    rowWorkspaceSource,
   );
-  useAtomMount(vcsBranchRevalidation(branchTarget));
+  const gitStatus = useEnvironmentQuery(branchAtom);
+  const revalidationTarget = useScopedVcsRevalidationTarget(branchTarget, rowWorkspaceSource);
+  useAtomMount(vcsBranchRevalidation(revalidationTarget));
   const visibleGitStatus = useRetainedValue(
     JSON.stringify([thread.environmentId, gitCwd]),
     gitStatus.data,

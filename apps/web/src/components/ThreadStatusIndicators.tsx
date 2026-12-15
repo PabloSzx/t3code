@@ -51,6 +51,7 @@ import { revealThreadTerminal } from "../lib/revealThreadTerminal";
 import { preloadThreadTerminalDrawer } from "./PersistentThreadTerminals";
 
 import { useEnvironmentQuery } from "../state/query";
+import { useScopedWorkspaceQuery, type WorkspaceSource } from "../workspaceContext";
 import {
   linkedPullRequestDetailAtom,
   useLinkedThreadPullRequestSummary,
@@ -1220,17 +1221,27 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
     thread.branchPullRequest,
     thread.projectId,
   );
-  const gitStatus = useEnvironmentQuery(
+  const statusTarget =
     leaseLiveStatus &&
-      thread.linkedPullRequest == null &&
-      (thread.branch != null || thread.worktreePath !== null) &&
-      gitCwd !== null
-      ? vcsEnvironment.status({
-          environmentId: thread.environmentId,
-          input: { cwd: gitCwd, includeRemote: false },
-        })
-      : null,
+    thread.linkedPullRequest == null &&
+    (thread.branch != null || thread.worktreePath !== null) &&
+    gitCwd !== null
+      ? { environmentId: thread.environmentId, cwd: gitCwd }
+      : null;
+  const rowWorkspaceSource: WorkspaceSource | null =
+    statusTarget === null
+      ? null
+      : { environmentId: thread.environmentId, threadId: thread.id, root: statusTarget.cwd };
+  const statusAtom = useScopedWorkspaceQuery(
+    statusTarget === null
+      ? null
+      : vcsEnvironment.status({
+          environmentId: statusTarget.environmentId,
+          input: { cwd: statusTarget.cwd, includeRemote: false },
+        }),
+    rowWorkspaceSource,
   );
+  const gitStatus = useEnvironmentQuery(statusAtom);
   const visibleGitStatus = useRetainedValue(
     JSON.stringify([thread.environmentId, gitCwd]),
     gitStatus.data,

@@ -105,10 +105,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useEnvironmentQuery } from "~/state/query";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { reviewEnvironment } from "~/state/review";
-import {
-  branchChangesStatusRevision,
-  revisionedQuery,
-} from "@t3tools/client-runtime/state/revisionedQuery";
+import { branchChangesStatusRevision } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
   selectThreadBranchBaseRef,
   useDiffPanelSessionStore,
@@ -119,6 +116,7 @@ import { serverEnvironment } from "~/state/server";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useScopedVcsRevalidationTarget } from "~/workspaceContext";
 import { vcsActionManager, vcsEnvironment, vcsStatusRevalidation } from "~/state/vcs";
 import { randomUUID } from "~/lib/utils";
 import { joinDiffFilePath } from "~/diffFileActions";
@@ -1079,21 +1077,22 @@ function CheckoutGitActionsControl({
       changesStatusRevision !== null &&
       activeEnvironmentId !== null &&
       gitCwd !== null
-      ? revisionedQuery(
-          reviewEnvironment.diffPreview({
-            environmentId: activeEnvironmentId,
-            input: {
-              cwd: gitCwd,
-              ...(changesBaseRef ? { baseRef: changesBaseRef } : {}),
-              ignoreWhitespace,
-              metadataOnly: true,
-              sourceKind: "branch-range",
-            },
-          }),
-          workspaceMutationId,
-          { detail: changesStatusRevision },
-        )
+      ? reviewEnvironment.diffPreview({
+          environmentId: activeEnvironmentId,
+          input: {
+            cwd: gitCwd,
+            ...(changesBaseRef ? { baseRef: changesBaseRef } : {}),
+            ignoreWhitespace,
+            metadataOnly: true,
+            sourceKind: "branch-range",
+          },
+        })
       : null,
+    messages,
+    {
+      revision: workspaceMutationId,
+      ...(changesStatusRevision === null ? {} : { detail: changesStatusRevision }),
+    },
   );
   const resolvedChangesTotals = resolveChangesTotals(
     gitStatusForActions,
@@ -1222,13 +1221,12 @@ function CheckoutGitActionsControl({
       )
     : null;
 
-  useAtomMount(
-    vcsStatusRevalidation(
-      activeEnvironmentId !== null && gitCwd !== null
-        ? { environmentId: activeEnvironmentId, cwd: gitCwd }
-        : null,
-    ),
+  const statusRevalidationTarget = useScopedVcsRevalidationTarget(
+    activeEnvironmentId !== null && gitCwd !== null
+      ? { environmentId: activeEnvironmentId, cwd: gitCwd }
+      : null,
   );
+  useAtomMount(vcsStatusRevalidation(statusRevalidationTarget));
 
   async function runGitActionWithToast({
     action,

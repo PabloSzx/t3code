@@ -1,13 +1,17 @@
-import type { VcsStatusResult } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type VcsStatusResult } from "@t3tools/contracts";
+import { scopeWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { chatGitStatusAtom } from "./vcs";
+import { chatGitStatusAtom, vcsEnvironment } from "./vcs";
 
 vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("@t3tools/client-runtime/state/vcs", () => ({
   createVcsActionManager: () => ({}),
-  createVcsEnvironmentAtoms: () => ({}),
+  createVcsEnvironmentAtoms: () => ({
+    status: (target: { readonly input: { readonly cwd: string }; readonly workspace?: unknown }) =>
+      Atom.make(AsyncResult.success({ cwd: target.input.cwd, workspace: target.workspace })),
+  }),
   createVcsStatusRevalidationAtomFamily: () => () => null,
 }));
 
@@ -64,5 +68,25 @@ describe("chatGitStatusAtom", () => {
     registry.set(source, status({ ...linked, pr: pr() }));
     expect(notified).toHaveLength(3);
     unsubscribe();
+  });
+
+  it("keeps vcsEnvironment.status registered for workspace scoping", () => {
+    const environmentId = EnvironmentId.make("env-1");
+    const context = { threadId: ThreadId.make("thread-1"), generation: "a".repeat(32) };
+    const raw = vcsEnvironment.status({ environmentId, input: { cwd: "/pool/1" } });
+    const scoped = scopeWorkspaceQuery({
+      atom: raw,
+      environmentId,
+      threadId: context.threadId,
+      root: "/pool/1",
+      availability: { state: "active", cwd: "/pool/2", context },
+    });
+    expect(scoped).not.toBeNull();
+    expect(scoped).not.toBe(raw);
+    const registry = AtomRegistry.make();
+    expect(registry.get(scoped!)).toEqual(
+      AsyncResult.success({ cwd: "/pool/2", workspace: context }),
+    );
+    registry.dispose();
   });
 });

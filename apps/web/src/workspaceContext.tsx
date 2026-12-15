@@ -1,7 +1,11 @@
 import { createContext, use, useContext } from "react";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId, WorkspaceAvailability } from "@t3tools/contracts";
-import { runAtomCommand, scopeWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
+import {
+  rebaseWorkspaceInput,
+  runAtomCommand,
+  scopeWorkspaceQuery,
+} from "@t3tools/client-runtime/state/runtime";
 import { resumeWorkspaceForAction } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Effect from "effect/Effect";
@@ -38,9 +42,11 @@ export function useWorkspaceAvailability(override?: WorkspaceSource | null) {
 
 export function useScopedWorkspaceQuery<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
+  override?: WorkspaceSource | null,
 ) {
-  const source = use(WorkspaceContext);
-  const availability = useWorkspaceAvailability();
+  const inherited = use(WorkspaceContext);
+  const source = override === undefined ? inherited : override;
+  const availability = useWorkspaceAvailability(override);
   return source === null
     ? atom
     : scopeWorkspaceQuery({
@@ -50,6 +56,28 @@ export function useScopedWorkspaceQuery<A, E>(
         root: source.root,
         availability,
       });
+}
+
+export function useScopedVcsRevalidationTarget(
+  target: { readonly environmentId: EnvironmentId; readonly cwd: string } | null,
+  override?: WorkspaceSource | null,
+) {
+  const inherited = use(WorkspaceContext);
+  const source = override === undefined ? inherited : override;
+  const availability = useWorkspaceAvailability(override);
+  if (target === null) return null;
+  if (source === null || source.environmentId !== target.environmentId) return target;
+  if (availability?.cwd == null) return null;
+  const rebased = rebaseWorkspaceInput({
+    input: { cwd: target.cwd },
+    from: source.root,
+    to: availability.cwd,
+  });
+  return {
+    environmentId: target.environmentId,
+    cwd: rebased.cwd,
+    workspace: availability.context,
+  };
 }
 
 const silent = { reportFailure: false, reportDefect: false };

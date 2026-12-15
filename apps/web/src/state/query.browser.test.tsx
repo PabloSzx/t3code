@@ -15,7 +15,7 @@ vi.mock(import("~/state/shell"), async () => {
 });
 
 import { WorkspaceContext } from "~/workspaceContext";
-import { useEnvironmentQuery } from "./query";
+import { useEnvironmentQuery, useEnvironmentQueryData } from "./query";
 
 const environmentId = EnvironmentId.make("revisioned-scoped-query");
 const threadId = ThreadId.make("revisioned-scoped-thread");
@@ -70,6 +70,36 @@ describe("useEnvironmentQuery revisions", () => {
     await using screen = await render(h.ui("mutation-1"), { router: false });
     await expect.element(screen.getByText("none")).toBeInTheDocument();
     expect(h.reads).toEqual({ raw: 0, scoped: 0 });
+    h.registry.dispose();
+  });
+
+  it("scopes useEnvironmentQueryData reads to the active workspace", async () => {
+    const h = setup();
+    const raw = registerWorkspaceQuery({
+      atom: Atom.make(() => {
+        h.reads.raw += 1;
+        return AsyncResult.success("unscoped-data");
+      }).pipe(Atom.keepAlive),
+      target: { environmentId, input: { path: "/pool/1/file.ts" } },
+      bind: () => scoped,
+    });
+    const scoped = Atom.make(() => {
+      h.reads.scoped += 1;
+      return AsyncResult.success("scoped-data");
+    }).pipe(Atom.keepAlive);
+    function DataReader() {
+      return <span>{useEnvironmentQueryData(raw) ?? "none"}</span>;
+    }
+    await using screen = await render(
+      <RegistryContext.Provider value={h.registry}>
+        <WorkspaceContext value={{ environmentId, threadId, root: "/pool/1" }}>
+          <DataReader />
+        </WorkspaceContext>
+      </RegistryContext.Provider>,
+      { router: false },
+    );
+    await expect.element(screen.getByText("scoped-data")).toBeInTheDocument();
+    expect(h.reads).toEqual({ raw: 0, scoped: 1 });
     h.registry.dispose();
   });
 });

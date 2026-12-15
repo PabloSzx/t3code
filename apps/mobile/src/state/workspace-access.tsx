@@ -1,7 +1,11 @@
 import { createContext, use, useContext, type ReactNode } from "react";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId, WorkspaceAvailability } from "@t3tools/contracts";
-import { runAtomCommand, scopeWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
+import {
+  rebaseWorkspaceInput,
+  runAtomCommand,
+  scopeWorkspaceQuery,
+} from "@t3tools/client-runtime/state/runtime";
 import { resumeWorkspaceForAction } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Effect from "effect/Effect";
@@ -46,6 +50,25 @@ export function useScopedWorkspaceQuery<A, E>(
         root: source.root,
         availability,
       });
+}
+export function useScopedVcsRevalidationTarget(
+  target: { readonly environmentId: EnvironmentId; readonly cwd: string } | null,
+) {
+  const source = useWorkspaceSource();
+  const availability = useWorkspaceAvailability();
+  if (target === null) return null;
+  if (source === null || source.environmentId !== target.environmentId) return target;
+  if (availability?.cwd == null) return null;
+  const rebased = rebaseWorkspaceInput({
+    input: { cwd: target.cwd },
+    from: source.root,
+    to: availability.cwd,
+  });
+  return {
+    environmentId: target.environmentId,
+    cwd: rebased.cwd,
+    workspace: availability.context,
+  };
 }
 export function WorkspaceProvider({
   source,

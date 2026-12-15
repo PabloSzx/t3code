@@ -30,6 +30,7 @@ import {
   ThreadId,
   TextGenerationError,
   VcsProcessExitError,
+  WorkspaceOperation,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -74,6 +75,13 @@ import {
 } from "../workspace/TaskFolders.testkit.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as GitManager from "../git/GitManager.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import {
+  fixture as treehouseFixture,
+  testLayer as treehouseTestLayer,
+} from "../vcs/TreehouseWorktrees.testkit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -3463,6 +3471,126 @@ it.effect("refuses a new worktree whose explicit branch already exists", () =>
       ),
     ),
   ),
+);
+
+it.live("renames a Treehouse worktree branch with the thread's workspace lease context", () =>
+  Effect.gen(function* () {
+    const f = yield* treehouseFixture();
+    const serverConfig = yield* ServerConfig.ServerConfig;
+    const layerWorkflow = GitWorkflow.layer.pipe(
+      Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer))),
+      Layer.provide(GitVcsDriver.layer),
+      Layer.provide(
+        Layer.mock(GitManager.GitManager)({
+          createWorktree: (input, options) => f.driver.createWorktree(input, options),
+        }),
+      ),
+    );
+    const workflow = yield* GitWorkflow.GitWorkflowService.pipe(Effect.provide(layerWorkflow));
+    const layerDatabase = SqlitePersistence.layerMemory;
+    const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([adapter]);
+    const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+      { name: "thread-launch-treehouse" },
+      layerRegistry,
+      { databaseLayer: layerDatabase, runEffectWorker: false, serverConfig },
+    );
+    const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
+    const layerThreadManagement = ThreadManagement.layer.pipe(
+      Layer.provide(layerOrchestrator),
+      Layer.provide(layerReceipts),
+    );
+    const layerOutbox = EffectOutbox.layer.pipe(Layer.provide(layerDatabase));
+    const treehouseProject = {
+      ...project,
+      workspaceRoot: f.cwd,
+    } as const;
+    const layerTracker = WorktreeSetupTracker.layer;
+    const layerLaunch = ThreadLaunch.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerOrchestrator,
+          layerTracker,
+          Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
+          Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void }),
+          Layer.mock(CheckpointStore.CheckpointStore)({
+            isGitRepository: () => Effect.succeed(true),
+          }),
+          Layer.succeed(ProjectService.ProjectService, {
+            create: () => Effect.die("unused"),
+            bootstrap: () => Effect.die("unused"),
+            update: () => Effect.die("unused"),
+            finishClone: () => Effect.die("unused"),
+            delete: () => Effect.die("unused"),
+            listPage: () => Effect.die("unused"),
+            getById: (id) =>
+              Effect.succeed(id === projectId ? Option.some(treehouseProject) : Option.none()),
+            getByWorkspaceRoot: () => Effect.succeedSome(treehouseProject),
+            workspaceScanDirectory: () => Effect.die("unused"),
+            snapshot: Effect.die("unused"),
+            getShell: () => Effect.die("unused"),
+            listShells: () => Effect.die("unused"),
+            topologyRevision: Effect.succeed(0),
+          }),
+          Layer.succeed(GitWorkflow.GitWorkflowService, workflow),
+          Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
+            runForThread: () => Effect.succeed({ status: "no-script" as const }),
+          }),
+          Layer.mock(TextGeneration.TextGeneration)({
+            generateThreadTitle: () => Effect.succeed({ title: "Generated title" }),
+            generateBranchName: () => Effect.succeed({ branch: "pablosaez/generated-branch" }),
+          }),
+          ProviderRegistryMock.layer(),
+          Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) }),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+            folderForThread: () => Effect.succeedNone,
+          }),
+          layerThreadManagement,
+          layerReceipts,
+          ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
+          IdAllocator.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const input = launchInput({
+        command: "launch:treehouse-rename",
+        thread: "thread:treehouse-rename",
+        message: "Start in Treehouse",
+        workspace: { type: "worktree", baseRef: "main" },
+      });
+      const launched = yield* launches.launch(input);
+      const finalTracker = yield* Stream.runLast(
+        tracker
+          .stream(launched.threadId)
+          .pipe(Stream.takeUntil((snap) => snap?.phase === "done" || snap?.phase === "failed")),
+      );
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(Option.getOrNull(finalTracker)?.error ?? null, null);
+      assert.equal(projection.thread.worktreePath, f.slot);
+      assert.equal(projection.thread.branch, "pablosaez/generated-branch");
+      assert.equal(
+        yield* f.git({ cwd: f.slot, args: ["branch", "--show-current"] }),
+        "pablosaez/generated-branch",
+      );
+      assert.isFalse(
+        projection.turnItems.some(
+          (item) => item.type === "system_notice" && item.title === "Branch not renamed",
+        ),
+      );
+      assert.isNotEmpty(
+        yield* outbox.listByCommandId(CommandId.make(`${input.commandId}:release`)),
+      );
+    }).pipe(
+      Effect.provide(Layer.mergeAll(layerLaunch, layerThreadManagement, layerOutbox, layerTracker)),
+      Effect.provideService(WorkspaceOperation, undefined),
+    );
+  }).pipe(Effect.provide(treehouseTestLayer)),
 );
 
 it.effect.each([{ requested: "werkstatt/baseline", blocking: "werkstatt" }])(

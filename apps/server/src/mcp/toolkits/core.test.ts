@@ -376,6 +376,18 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
       undefined,
     );
 
+    const longDraft = `### Review brief\n\n${"x".repeat(12_000)}`;
+    const longResult = yield* server
+      .callTool({ name: "send_to_user", arguments: { message: longDraft } })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(longResult.isError).not.toBe(true);
+    expect(
+      yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: longDraft }),
+    ).toEqual({ sentMessage: longDraft });
+
     const invalid = yield* server
       .callTool({ name: "send_to_user", arguments: { message: "" } })
       .pipe(

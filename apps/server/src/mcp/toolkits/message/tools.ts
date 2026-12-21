@@ -1,5 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
-import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
+import { SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -12,10 +12,9 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
   description:
     "Show the user a Markdown message in this thread, exactly as written, before your turn ends. Use it for content the user must read in full mid-turn, such as a draft, a code block, or what a question you are about to ask refers to. Don't repeat it in your reply.",
   parameters: Schema.Struct({
-    message: Schema.String.check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(SEND_TO_USER_MAX_LENGTH),
-    ).annotate({ description: "Markdown, shown verbatim." }),
+    message: Schema.String.check(Schema.isMinLength(1)).annotate({
+      description: "Markdown, shown verbatim.",
+    }),
   }),
   success: Schema.Struct({
     sentMessage: Schema.String,

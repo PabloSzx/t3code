@@ -18,8 +18,10 @@ import {
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
-// 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
-export const SEND_TO_USER_MAX_LENGTH = 4_000;
+// Cap parsed/projected send_to_user payloads at 120,000 characters while leaving the tool schema uncapped.
+export const SEND_TO_USER_MAX_LENGTH = 120_000;
+// 120,000 UTF-16 units fit inside 512 KiB even as 4-byte characters plus JSON envelope overhead.
+const SEND_TO_USER_MAX_PARSED_BYTES = 512 * 1024;
 
 const MAX_PARSED_BYTES = 16_384;
 const MAX_METADATA_BYTES = 8_192;
@@ -151,10 +153,17 @@ export function compactDynamicToolOutput(
   value: unknown,
   toolName?: string | null,
 ): CompactToolOutput | undefined {
-  const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
+  const resolvedTool = resolveT3McpToolId(toolName);
+  const readsThread = resolvedTool === "t3_thread_read";
+  const sendsToUser =
+    resolvedTool === SEND_TO_USER_TOOL_NAME || toolName === OPENCODE_CODE_MODE_TOOL_NAME;
   const budget: ResultReadBudget = {
-    // Thread-read pages can exceed the generic envelope budget before JSON escaping.
-    remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
+    // Thread-read pages and send_to_user bodies can exceed the generic envelope budget before JSON escaping.
+    remainingBytes: sendsToUser
+      ? SEND_TO_USER_MAX_PARSED_BYTES
+      : readsThread
+        ? 128 * 1024
+        : MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
     exceeded: false,
   };
@@ -286,7 +295,7 @@ export function sentMessageFromToolItem(item: {
   ) {
     return undefined;
   }
-  const output = compactDynamicToolOutput(item.output);
+  const output = compactDynamicToolOutput(item.output, item.toolName);
   return output?.isError ? undefined : output?.sentMessage;
 }
 

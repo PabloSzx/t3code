@@ -18,7 +18,7 @@ import {
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
-// Match the 120,000-character message cap used by other T3 message tools.
+// Cap parsed/projected send_to_user payloads at 120,000 characters while leaving the tool schema uncapped.
 export const SEND_TO_USER_MAX_LENGTH = 120_000;
 // 120,000 UTF-16 units fit inside 512 KiB even as 4-byte characters plus JSON envelope overhead.
 const SEND_TO_USER_MAX_PARSED_BYTES = 512 * 1024;

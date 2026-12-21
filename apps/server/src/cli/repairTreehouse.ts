@@ -22,7 +22,7 @@ const decodeStatus = Schema.decodeEffect(
         status: Schema.String,
         lease_id: Schema.optional(Schema.String),
         lease_holder: Schema.optional(Schema.String),
-        leased_at: Schema.optional(Schema.String),
+        leased_at: Schema.optional(Schema.NullOr(Schema.String)),
         processes: Schema.Array(Schema.Unknown),
       }),
     ),

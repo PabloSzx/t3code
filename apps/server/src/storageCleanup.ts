@@ -48,6 +48,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
 import * as ServerConfig from "./config.ts";
+import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -333,6 +334,13 @@ const make = Effect.gen(function* () {
   const treehouseLeases = yield* TreehouseLeases.TreehouseLeaseStore.pipe(
     Effect.provide(TreehouseLeases.layer),
   );
+  const hostPowerMonitor = yield* Effect.serviceOption(HostPowerMonitor.HostPowerMonitor);
+  const hostUnavailableForAutomaticSweep = Effect.fnUntraced(function* () {
+    if (Option.isNone(hostPowerMonitor)) return false;
+    const power = yield* hostPowerMonitor.value.snapshot;
+    if (power.stale) return false;
+    return power.suspended || power.locked === "true";
+  });
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile.pipe(
     Effect.provideService(TreehouseLeases.TreehouseLeaseStore, treehouseLeases),
   );
@@ -2208,6 +2216,10 @@ const make = Effect.gen(function* () {
         return reason;
       };
       yield* Effect.gen(function* () {
+        if (trigger === "automatic" && (yield* hostUnavailableForAutomaticSweep())) {
+          yield* Ref.set(deferredAutomaticSweep, true);
+          return keep("deferred while host is sleeping or locked");
+        }
         const pooled = yield* treehousePooled(worktreePath);
         if (pooled) {
           const released = yield* treehouseLeases.releasedThread({
@@ -2908,6 +2920,10 @@ const make = Effect.gen(function* () {
     }
     if (heldInventory._tag === "Success") {
       for (const held of heldInventory.success) {
+        if (trigger === "automatic" && (yield* hostUnavailableForAutomaticSweep())) {
+          yield* Ref.set(deferredAutomaticSweep, true);
+          break;
+        }
         // An unfinished return is not permission to destroy what survived, even after restart.
         if (entries.some((entry) => entry.path === held.path && entry.leaseId === held.leaseId))
           continue;
@@ -3340,22 +3356,30 @@ const make = Effect.gen(function* () {
     return latestReport;
   });
   const automaticSweepQueued = yield* Ref.make(false);
+  const deferredAutomaticSweep = yield* Ref.make(false);
   const worker = yield* makeDrainableWorker(
-    (completion: Deferred.Deferred<StorageCleanupReport, ServerSettingsError> | undefined) =>
-      (completion === undefined ? Ref.set(automaticSweepQueued, false) : Effect.void).pipe(
-        Effect.andThen(sweep(completion === undefined ? "automatic" : "manual")),
+    (completion: Deferred.Deferred<StorageCleanupReport, ServerSettingsError> | undefined) => {
+      if (completion === undefined) {
+        return Ref.set(automaticSweepQueued, false).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              if (yield* hostUnavailableForAutomaticSweep()) {
+                yield* Ref.set(deferredAutomaticSweep, true);
+                return;
+              }
+              yield* Ref.set(deferredAutomaticSweep, false);
+              yield* sweep("automatic");
+            }),
+          ),
+          Effect.asVoid,
+          Effect.catchCause((cause) => Effect.logWarning("storage cleanup failed", { cause })),
+        );
+      }
+      return sweep("manual").pipe(
         Effect.exit,
-        Effect.flatMap((exit) =>
-          completion === undefined
-            ? exit.pipe(
-                Effect.asVoid,
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("storage cleanup failed", { cause }),
-                ),
-              )
-            : Deferred.done(completion, exit).pipe(Effect.asVoid),
-        ),
-      ),
+        Effect.flatMap((exit) => Deferred.done(completion, exit).pipe(Effect.asVoid)),
+      );
+    },
   );
   const requestSweep = Ref.getAndSet(automaticSweepQueued, true).pipe(
     Effect.flatMap((queued) => (queued ? Effect.void : worker.enqueue(undefined))),
@@ -3409,6 +3433,16 @@ const make = Effect.gen(function* () {
         Effect.asVoid,
       ),
     );
+    if (Option.isSome(hostPowerMonitor)) {
+      yield* forkParked(
+        Stream.runForEach(hostPowerMonitor.value.streamChanges, (power) => {
+          if (!power.stale && (power.suspended || power.locked === "true")) return Effect.void;
+          return Ref.getAndSet(deferredAutomaticSweep, false).pipe(
+            Effect.flatMap((deferred) => (deferred ? requestSweep : Effect.void)),
+          );
+        }),
+      );
+    }
     yield* forkParked(
       Stream.runForEach(changes, (settings) => {
         if (

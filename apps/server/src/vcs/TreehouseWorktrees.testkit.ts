@@ -52,7 +52,22 @@ if (args[0] === "get") {
 } else if (args[0] === "status" && args[1] === "--json") {
   const state = JSON.parse(readFileSync(stateFile, "utf8"));
   const busy = existsSync(join(root, "busy")) || (existsSync(join(root, "late-use")) && existsSync(join(slot, "file")));
-  console.log(JSON.stringify(state.worktrees.map(entry => ({ ...entry, status: "leased", processes: busy ? [{ pid: 1 }] : [] }))));
+  const slots = state.worktrees.map(entry => ({ ...entry, status: "leased", processes: busy ? [{ pid: 1 }] : [] }));
+  if (existsSync(join(root, "unleased-sibling"))) {
+    slots.unshift({
+      name: "0",
+      path: join(pool, "0", "repo"),
+      status: "dirty",
+      branch: "",
+      detached: true,
+      flavor: "git",
+      lease_id: "",
+      lease_holder: "",
+      leased_at: null,
+      processes: [],
+    });
+  }
+  console.log(JSON.stringify(slots));
 } else if (args[0] === "leases") {
   const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : { worktrees: [] };
   console.log(JSON.stringify(state.worktrees.filter(entry => entry.leased).map(entry => ({ ...entry, pool, removal_root: dirname(entry.path), quarantined: false }))));

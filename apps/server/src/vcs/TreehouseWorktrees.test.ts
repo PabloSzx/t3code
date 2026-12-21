@@ -1040,6 +1040,8 @@ process.exit(1);
         yield* f.fs.writeFileString(secret, "keep");
         if (state === "busy" || state === "late-use")
           yield* f.fs.writeFileString(f.path.join(f.root, state), "");
+        if (state === "repair")
+          yield* f.fs.writeFileString(f.path.join(f.root, "unleased-sibling"), "");
         if (state === "changed-branch")
           yield* f.git({ cwd: f.slot, args: ["switch", "-c", "different"] });
         if (state === "staged" || state === "modified") yield* f.fs.writeFileString(file, "local");

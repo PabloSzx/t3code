@@ -11,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeChildProcessSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -111,12 +112,13 @@ const make = Effect.gen(function* () {
     command: string;
     args: ReadonlyArray<string>;
     trimOutput?: boolean;
+    timeout?: Duration.Input;
   }) {
-    const { trimOutput = true, ...command } = input;
+    const { trimOutput = true, timeout = TREEHOUSE_COMMAND_TIMEOUT, ...command } = input;
     const output = yield* runner.run({
       ...command,
       ...(input.command === "git" ? {} : { stdin: "" }),
-      timeout: TREEHOUSE_COMMAND_TIMEOUT,
+      timeout,
       maxOutputBytes: 1024 * 1024,
     });
     if (output.code !== 0 || output.stdoutTruncated || output.stderrTruncated) {
@@ -614,9 +616,12 @@ const make = Effect.gen(function* () {
             if (typeof releasing === "string") return releasing;
             // The release intent fences this generation while slow deletion leaves other workspaces usable.
             // Even a nonzero exit can follow partial deletion. Only a verified repair may reopen it.
+            // No wall-clock timeout: macOS sleep advances monotonic timers during host suspend and
+            // would SIGKILL a frozen destroy mid-removal on wake, stranding the lease as interrupted.
             yield* run({
               cwd: input.cwd,
               command: releasing.record.binary,
+              timeout: Duration.infinity,
               args: [
                 "destroy",
                 releasing.record.lease.path,

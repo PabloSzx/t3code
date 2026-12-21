@@ -7,6 +7,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -16,6 +17,7 @@ import * as Scope from "effect/Scope";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
@@ -200,6 +202,27 @@ describe("runProcess", () => {
       });
 
       expect(result.stdout).toBe("stdin payload");
+      expect(result.code).toBe(0);
+    }),
+  );
+
+  it.effect("waits without timing out when timeout is infinite", () =>
+    Effect.gen(function* () {
+      const done = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const spawner = makeSpawner(() =>
+        Effect.succeed(makeHandle({ stdout: "finished", exitCode: Deferred.await(done) })),
+      );
+      const fiber = yield* runWith(spawner)({
+        command: "fake",
+        args: ["destroy"],
+        timeout: Duration.infinity,
+      }).pipe(Effect.forkChild);
+
+      yield* TestClock.adjust("1 hour");
+      yield* Deferred.succeed(done, ChildProcessSpawner.ExitCode(0));
+      const result = yield* Fiber.join(fiber);
+
+      expect(result.stdout).toBe("finished");
       expect(result.code).toBe(0);
     }),
   );

@@ -229,6 +229,9 @@ function finalizeRunProcess<R>(
   input: ProcessRunInput,
 ): Effect.Effect<ProcessRunOutput, ProcessRunError, Exclude<R, Scope.Scope>> {
   const timeout = Duration.fromInputUnsafe(input.timeout ?? DEFAULT_TIMEOUT);
+  if (!Duration.isFinite(timeout)) {
+    return Effect.scoped(effect);
+  }
   const timeoutBehavior = input.timeoutBehavior ?? "error";
 
   return effect.pipe(

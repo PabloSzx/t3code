@@ -26,6 +26,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
+import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as TreehouseLeases from "./workspace/treehouseLeases.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
@@ -59,6 +60,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadShell,
+  type HostPowerSnapshot,
   type TerminalMetadataStreamEvent,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -374,8 +376,10 @@ const cleanupFixture = (
       remove: () => Effect.succeed({ removed: [], kept: [] }),
     };
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
+    const hostPowerMonitor = yield* HostPowerMonitor.make();
     const activated = yield* Deferred.make<void>();
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
+      Effect.provideService(HostPowerMonitor.HostPowerMonitor, hostPowerMonitor),
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
         ...git,
         execute: (input) =>
@@ -576,6 +580,7 @@ const cleanupFixture = (
     );
     return {
       service: Context.get(context, StorageCleanup.StorageCleanup),
+      hostPowerMonitor,
       repo,
       setTaskFolders: (service: typeof taskFolders) => {
         taskFolders = service;
@@ -3828,5 +3833,43 @@ describe("settled worktree rechecks", () => {
           expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
         }),
       ),
+  );
+  it.effect("defers automatic sweeps while host is suspended or locked and runs on wake", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        const power = (
+          overrides: Partial<HostPowerSnapshot>,
+          offsetMs: number,
+        ): HostPowerSnapshot => ({
+          source: "electron-main",
+          idle: "false",
+          idleSeconds: 0,
+          locked: "false",
+          suspended: false,
+          onBattery: "false",
+          lowPowerMode: "false",
+          thermalState: "nominal",
+          stale: false,
+          updatedAt: at(offsetMs),
+          ...overrides,
+        });
+        yield* fixture.hostPowerMonitor.report(power({ suspended: true, locked: "true" }, 1));
+        yield* fixture.activate(Stream.empty);
+        yield* TestClock.adjust(0);
+        yield* fixture.service.drain;
+        expect(yield* fixture.service.latestReport).toBeNull();
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+
+        yield* fixture.hostPowerMonitor.report(power({ suspended: false, locked: "false" }, 2));
+        yield* TestClock.adjust(0);
+        yield* fixture.service.drain;
+        const report = yield* fixture.service.latestReport;
+        expect(report?.trigger).toBe("automatic");
+        expect(report?.entries[0]?.outcome).toBe("removed");
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
   );
 });

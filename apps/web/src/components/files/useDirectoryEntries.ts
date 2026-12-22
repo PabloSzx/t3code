@@ -1,16 +1,22 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentId, ProjectEntry } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { msg } from "gt-react";
+import * as Option from "effect/Option";
+import { useMessages, msg } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import { useAtomMount, useAtomSubscribe } from "@effect/atom-react";
+import { scopeWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
 import { environmentCatalog } from "~/connection/catalog";
-import { m } from "~/i18n/messages";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { projectEnvironment } from "~/state/projects";
+import { useWorkspaceAvailability, useWorkspaceSource } from "~/workspaceContext";
 
 export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
+  const m = useMessages();
+  const source = useWorkspaceSource();
+  const availability = useWorkspaceAvailability();
   const readEntries = useAtomQueryRunner(projectEnvironment.listEntries, {
     refresh: true,
     reportFailure: false,
@@ -41,11 +47,37 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     stale.current.delete(directoryPath);
     const target = { environmentId, input: { cwd, directoryPath } };
     const detached = detachedRequests.current.get(directoryPath);
+    let readAgain = false;
     const request = (async () => {
       // A shared query still waiting would join the removed folder's read.
       if (detached) await detached;
       if (running.current >= 4) await new Promise<void>((resolve) => waiting.current.push(resolve));
       else running.current++;
+      const originalAtom = projectEnvironment.listEntries(target);
+      const atom =
+        source === null
+          ? originalAtom
+          : scopeWorkspaceQuery({
+              atom: originalAtom,
+              environmentId: source.environmentId,
+              threadId: source.threadId,
+              root: source.root,
+              availability,
+            });
+      // A first read joins a listing already in flight, as one a closed explorer left behind,
+      // which may predate the latest workspace mutation, so one fresh read follows it. A refresh
+      // that joins one reads what another reader fetched for the same mutation.
+      readAgain =
+        !refresh &&
+        active.current &&
+        atom !== null &&
+        Option.exists(
+          appAtomRegistry
+            .getNodes()
+            .get(atom.initialValueTarget ?? atom)
+            ?.valueOption() ?? Option.none(),
+          (result) => result.waiting,
+        );
       const result = active.current ? await readEntries(target) : undefined;
       const next = waiting.current.shift();
       if (next) next();
@@ -55,6 +87,8 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
       .then((result) => {
         // A request is dropped from `requests` when its folder disappears, so its read is stale.
         if (!active.current || !result || requests.current.get(directoryPath) !== request) return;
+        // Queued while this request is registered, so it shares a refresh already waiting on it.
+        if (readAgain) void load(directoryPath, true);
         if (result._tag === "Success") {
           const children = result.value.entries.filter(
             (entry) =>

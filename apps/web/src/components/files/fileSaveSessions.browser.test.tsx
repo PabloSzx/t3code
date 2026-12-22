@@ -1,10 +1,15 @@
 import { render, fakeTimers } from "../../../test/render";
 import {
+  AuthFilesystemWriteScope,
+  type AuthSessionState,
   EnvironmentId,
+  ProjectWriteFileError,
   ThreadId,
   type WorkspaceAvailability,
-  type AuthSessionState,
 } from "@t3tools/contracts";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
+import { Cause } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { StrictMode, createRef, useImperativeHandle } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -12,17 +17,44 @@ const state = vi.hoisted(() => ({
   write: vi.fn(),
   prepare: vi.fn(),
   complete: vi.fn(),
-  confirm: vi.fn(),
-  unsaved: null as string | null,
-  scope: null as ReturnType<typeof import("./projectFilesQueryState").useProjectFileScope> | null,
+  sessionAtom: null as unknown,
   availability: null as WorkspaceAvailability | null,
+  diskText: "read",
+  useCustomScope: false,
+  customScope: null as ReturnType<
+    typeof import("./projectFilesQueryState").useProjectFileScope
+  > | null,
 }));
+
 // Commands run as Effects; each mock resolves with its command's value.
 vi.mock(import("~/state/projects"), async () => {
   const { promise } = await import("effect/Effect");
-  const write = (...args: Array<unknown>) => promise(async () => state.write(...args));
+  const { AsyncResult: Result, Atom } = await import("effect/reactivity");
+  const optimistic = Atom.family((_key: string) => Atom.make(null as unknown));
+  const write = (...args: Array<unknown>) =>
+    promise(async () => {
+      const result = await state.write(...args);
+      if (result instanceof Error) throw result;
+      return result;
+    });
   return {
     projectEnvironment: {
+      optimisticFile: (target: {
+        readonly environmentId: string;
+        readonly cwd: string;
+        readonly relativePath: string;
+        readonly threadId?: string;
+      }) =>
+        optimistic(
+          JSON.stringify([
+            target.environmentId,
+            target.threadId ?? target.cwd,
+            target.relativePath,
+          ]),
+        ),
+      readFile: Atom.family(() =>
+        Atom.make(() => Result.success({ contents: state.diskText, truncated: false })),
+      ) as never,
       writeFile: { label: "recover file", workspaceMode: "captured", run: write },
       writeFileFromEdit: { label: "edit file", workspaceMode: "activate", run: write },
     } as never,
@@ -42,9 +74,15 @@ vi.mock(import("~/state/shell"), async () => {
   };
 });
 vi.mock(import("~/workspaceContext"), async () => {
-  const { createContext } = await import("react");
+  const { createContext, useContext } = await import("react");
+  const WorkspaceContext = createContext<{
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly root: string;
+  } | null>(null);
   return {
-    WorkspaceContext: createContext(null),
+    WorkspaceContext,
+    useWorkspaceSource: () => useContext(WorkspaceContext),
     useWorkspaceAvailability: () => state.availability,
   } as never;
 });
@@ -53,19 +91,38 @@ vi.mock(import("~/workspaceContext"), async () => {
 vi.mock(import("~/state/session"), async (original) => {
   const actual = await original();
   const reactivity = await import("effect/reactivity");
-  const signedOut = reactivity.Atom.make(reactivity.AsyncResult.initial<AuthSessionState>());
+  const sessionAtom = reactivity.Atom.make(reactivity.AsyncResult.initial<AuthSessionState>());
+  state.sessionAtom = sessionAtom;
   return {
     ...actual,
-    environmentSession: { ...actual.environmentSession, sessionStateAtom: () => signedOut },
+    environmentSession: { ...actual.environmentSession, sessionStateAtom: () => sessionAtom },
     readEnvironmentScope: () => true,
   };
 });
-vi.mock(import("./projectFilesQueryState"), () => ({
-  useProjectFileScope: () => state.scope!,
+vi.mock(import("./projectFilesQueryState"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useProjectFileScope: (options: Parameters<typeof actual.useProjectFileScope>[0]) =>
+      state.useCustomScope ? state.customScope! : actual.useProjectFileScope(options),
+  };
+});
+vi.mock("~/state/queries", () => ({
+  useProjectPathSearch: () => ({ entries: [], error: null, isPending: false, searchedQuery: "" }),
+}));
+vi.mock("~/state/filesystem", () => ({
+  useFilesystemReadAccess: () => ({ canReadFiles: true, isPending: false, error: null }),
 }));
 
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { WorkspaceContext } from "~/workspaceContext";
-import { changeFileSaveSession, useFileSaveSession, type FileSaveTarget } from "./fileSaveSessions";
+import {
+  changeFileSaveSession,
+  dropFileDraft,
+  saveOverChangedFile,
+  useFileSaveSession,
+  type FileSaveTarget,
+} from "./fileSaveSessions";
 
 const target = {
   environmentId: EnvironmentId.make("file-save-sessions-browser"),
@@ -74,27 +131,49 @@ const target = {
 };
 const threadId = ThreadId.make("save-session-thread");
 
-function setup() {
+function setup(options: { customScope?: boolean } = {}) {
   state.write.mockReset().mockResolvedValue(undefined);
   state.prepare.mockReset();
   state.complete.mockReset().mockResolvedValue(undefined);
-  state.confirm.mockReset().mockReturnValue(true);
-  state.unsaved = null;
+  state.diskText = "read";
+  state.useCustomScope = options.customScope ?? false;
   state.availability = {
     state: "active",
     cwd: target.cwd,
     context: { threadId, generation: "a".repeat(32) },
   } as WorkspaceAvailability;
+  const confirm = vi.fn().mockReturnValue(true);
+  let unsavedEntry: {
+    readonly saved: false;
+    readonly replaces: ReadonlyArray<string> | null;
+    readonly changedOnDisk: boolean;
+    readonly data: { readonly contents: string };
+  } | null = null;
   const scope = {
     threadId,
     workspace: { threadId, generation: "a".repeat(32) },
-    unsaved: () => (state.unsaved === null ? null : { contents: state.unsaved }),
-    change: (contents: string) => {
-      state.unsaved = contents;
+    unsaved: () => unsavedEntry,
+    change: (contents: string, shown?: string) => {
+      unsavedEntry = {
+        saved: false,
+        replaces: shown === undefined ? null : [fileContentRevision(shown)],
+        changedOnDisk: false,
+        data: { contents },
+      };
     },
-    confirm: state.confirm,
+    updateUnsaved: (update: {
+      replaces?: ReadonlyArray<string> | null;
+      changedOnDisk?: boolean;
+    }) => {
+      if (unsavedEntry) unsavedEntry = { ...unsavedEntry, ...update };
+    },
+    clear: () => {
+      unsavedEntry = null;
+    },
+    query: () => ({}),
+    confirm,
   } as unknown as ReturnType<typeof import("./projectFilesQueryState").useProjectFileScope>;
-  state.scope = scope;
+  state.customScope = scope;
   const pending = vi.fn();
   const editor = createRef<FileSaveTarget>();
   function EditorSurface() {
@@ -114,14 +193,26 @@ function setup() {
       </WorkspaceContext>
     </StrictMode>
   );
-  return { ui, editor, pending, scope };
+  return {
+    ui,
+    editor,
+    pending,
+    scope,
+    confirm,
+    setUnsaved: (contents: string | null) => {
+      unsavedEntry =
+        contents === null
+          ? null
+          : { saved: false, replaces: null, changedOnDisk: false, data: { contents } };
+    },
+  };
 }
 
-describe("file save sessions in React", () => {
-  it("writes a pending draft once when the file switches surfaces under StrictMode", async () => {
-    const h = setup();
+describe("useFileSaveSession", () => {
+  it("keeps one write queue across surface switches", async () => {
+    const h = setup({ customScope: true });
     let finishWrite = () => {};
-    state.write.mockImplementation(
+    state.write.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finishWrite = () => resolve(undefined);
@@ -130,15 +221,19 @@ describe("file save sessions in React", () => {
     // The surfaces are bare save-session hosts and have no navigation.
     await using screen = await render(h.ui(), { router: false });
     using _timers = fakeTimers();
-    changeFileSaveSession(h.editor.current!, "draft");
+    changeFileSaveSession(h.editor.current!, "draft", "read");
     await screen.rerender(h.ui(true));
-    state.unsaved = null;
     finishWrite();
     await vi.runAllTimersAsync();
     expect(state.write.mock.calls.map(([, request]) => request)).toEqual([
       {
         environmentId: target.environmentId,
-        input: { cwd: target.cwd, relativePath: target.relativePath, contents: "draft" },
+        input: {
+          cwd: target.cwd,
+          relativePath: target.relativePath,
+          contents: "draft",
+          ifRevisions: [fileContentRevision("read")],
+        },
         workspace: h.scope.workspace,
       },
     ]);
@@ -146,10 +241,10 @@ describe("file save sessions in React", () => {
   });
 
   it("keeps recovered drafts captured and activates only a new edit", async () => {
-    const h = setup();
-    state.unsaved = "recovered draft";
+    const h = setup({ customScope: true });
+    h.setUnsaved("recovered draft");
     state.availability = { state: "released", cwd: null };
-    state.scope = { ...h.scope, workspace: undefined };
+    state.customScope = { ...h.scope, workspace: undefined };
     state.prepare.mockResolvedValue({
       workspace: { cwd: "/resumed", context: { threadId, generation: "b".repeat(32) } },
       reservationId: "reservation",
@@ -160,7 +255,7 @@ describe("file save sessions in React", () => {
     await vi.runAllTimersAsync();
     expect(state.prepare).not.toHaveBeenCalled();
     expect(state.write).not.toHaveBeenCalled();
-    expect(state.confirm).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
 
     changeFileSaveSession(h.editor.current!, "explicit edit");
     await vi.runAllTimersAsync();
@@ -176,7 +271,7 @@ describe("file save sessions in React", () => {
   });
 
   it("separates a retired generation's in-flight write from edits after resume", async () => {
-    const h = setup();
+    const h = setup({ customScope: true });
     let finishOldWrite = () => {};
     state.write.mockImplementationOnce(
       () =>
@@ -190,15 +285,28 @@ describe("file save sessions in React", () => {
     const retired = h.editor.current!;
     changeFileSaveSession(retired, "old generation");
     await vi.advanceTimersByTimeAsync(500);
-    const oldConfirm = state.confirm;
+    const oldConfirm = h.confirm;
     const nextConfirm = vi.fn().mockReturnValue(true);
-    state.unsaved = null;
-    state.scope = {
+    let nextUnsaved: {
+      readonly saved: false;
+      readonly replaces: ReadonlyArray<string> | null;
+      readonly changedOnDisk: boolean;
+      readonly data: { readonly contents: string };
+    } | null = null;
+    state.customScope = {
       ...h.scope,
       workspace: { threadId, generation: "b".repeat(32) },
+      unsaved: () => nextUnsaved,
+      change: (contents: string) => {
+        nextUnsaved = { saved: false, replaces: null, changedOnDisk: false, data: { contents } };
+      },
       confirm: nextConfirm,
+    } as unknown as typeof h.scope;
+    state.availability = {
+      state: "active",
+      cwd: target.cwd,
+      context: state.customScope.workspace!,
     };
-    state.availability = { state: "active", cwd: target.cwd, context: state.scope.workspace! };
     await screen.rerender(h.ui());
     changeFileSaveSession(retired, "retired callback");
     changeFileSaveSession(h.editor.current!, "new generation");
@@ -217,5 +325,103 @@ describe("file save sessions in React", () => {
     await vi.runAllTimersAsync();
     expect(oldConfirm).toHaveBeenCalledWith("old generation");
     expect(nextConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes a draft that failed while disconnected once the environment reconnects", async () => {
+    const h = setup();
+    const session = {
+      authenticated: true,
+      permissions: [AuthFilesystemWriteScope],
+    } as unknown as AuthSessionState;
+    const sessionAtom = state.sessionAtom as Parameters<typeof appAtomRegistry.set>[0];
+    appAtomRegistry.set(sessionAtom, AsyncResult.success(session));
+    state.write
+      .mockReset()
+      .mockRejectedValueOnce(new Error("host is not connected"))
+      .mockResolvedValue(undefined);
+    await using _screen = await render(h.ui(), { router: false });
+    using _timers = fakeTimers();
+
+    // The socket is down, but the last session state still grants write access.
+    appAtomRegistry.set(sessionAtom, AsyncResult.waiting(AsyncResult.success(session)));
+    changeFileSaveSession(h.editor.current!, "- jam", "");
+    await vi.runAllTimersAsync();
+    expect(state.write).toHaveBeenCalledOnce();
+
+    // Reconnecting fetches the same grant again; the unsaved draft must be written.
+    appAtomRegistry.set(sessionAtom, AsyncResult.success(session));
+    await vi.runAllTimersAsync();
+
+    expect(state.write.mock.calls.map(([, request]) => request.input.contents)).toEqual([
+      "- jam",
+      "- jam",
+    ]);
+    expect(h.pending).toHaveBeenLastCalledWith("README.md", false);
+  });
+
+  it("never writes over a change from outside until the person chooses", async () => {
+    const h = setup();
+    state.diskText = "read";
+    state.write.mockReset().mockImplementation(async (_registry, { input }) => {
+      if (input.ifRevisions && !input.ifRevisions.includes(fileContentRevision(state.diskText))) {
+        throw new ProjectWriteFileError({
+          cwd: "/",
+          relativePath: "f",
+          failure: "changed_on_disk",
+        });
+      }
+      state.diskText = input.contents;
+      return undefined;
+    });
+    await using _screen = await render(h.ui(), { router: false });
+    using _timers = fakeTimers();
+    const saveTarget = h.editor.current!;
+    const draft = () => saveTarget.scope!.unsaved();
+    changeFileSaveSession(saveTarget, "read, mine", "read");
+    await vi.runAllTimersAsync();
+    expect(state.diskText).toBe("read, mine");
+
+    state.diskText = "from an agent";
+    changeFileSaveSession(saveTarget, "read, mine, more", "read, mine");
+    await vi.runAllTimersAsync();
+    changeFileSaveSession(saveTarget, "read, mine, more, still", "read, mine, more");
+    await vi.runAllTimersAsync();
+    expect(state.diskText).toBe("from an agent");
+    expect(draft()?.data.contents).toBe("read, mine, more, still");
+
+    // The decision covers one save. If that one fails, the next must not remove a later change.
+    state.write.mockRejectedValueOnce(new Error("host is not connected"));
+    saveOverChangedFile(saveTarget, h.pending);
+    await vi.runAllTimersAsync();
+    state.diskText = "from an agent, later";
+    changeFileSaveSession(saveTarget, "mine, still", "read, mine, more, still");
+    await vi.runAllTimersAsync();
+    expect(state.diskText).toBe("from an agent, later");
+
+    // It writes at once, and the question stays until the answer.
+    saveOverChangedFile(saveTarget, h.pending);
+    expect(state.diskText).toBe("mine, still");
+    expect(draft()?.changedOnDisk).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(draft()).toBeNull();
+
+    state.diskText = "from an agent again";
+    changeFileSaveSession(saveTarget, "mine again", "mine, still");
+    await vi.runAllTimersAsync();
+    dropFileDraft(saveTarget);
+    await vi.runAllTimersAsync();
+    expect(state.diskText).toBe("from an agent again");
+    expect(draft()).toBeNull();
+
+    // A save can arrive while its answer is lost. The next one is not a conflict with itself.
+    state.write.mockImplementationOnce(async (_registry, { input }) => {
+      state.diskText = input.contents;
+      throw Cause.squash(Cause.interrupt());
+    });
+    changeFileSaveSession(saveTarget, "arrived", "from an agent again");
+    await vi.runAllTimersAsync();
+    changeFileSaveSession(saveTarget, "arrived, more", "arrived");
+    await vi.runAllTimersAsync();
+    expect(state.diskText).toBe("arrived, more");
   });
 });

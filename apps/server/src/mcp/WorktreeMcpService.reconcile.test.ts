@@ -30,8 +30,9 @@ import * as WorktreeBranchReconciliation from "../workspace/WorktreeBranchReconc
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as Project from "../project/ProjectService.ts";
@@ -247,8 +248,10 @@ const retirementCleanup = Effect.fn("test.retirementCleanup")(function* () {
             dispatch: orchestrator.dispatch,
             getShellSnapshot: orchestrator.getShellSnapshot,
           }),
+          ThreadCommandExecutor.layer,
           Layer.mock(PendingSettleScripts.PendingSettleScripts)({
             has: () => false,
+            isQueued: () => false,
             track: () => (effect) => effect,
             unstarted: [],
           }),

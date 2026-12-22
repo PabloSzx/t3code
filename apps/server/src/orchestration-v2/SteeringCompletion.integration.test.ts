@@ -16,7 +16,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { dispatchFirstTurn, makeRunningProvider } from "./ProviderTurnStartService.testkit.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 

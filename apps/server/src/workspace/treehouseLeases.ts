@@ -1,3 +1,6 @@
+// oxlint-disable effecttsgo/node-builtin-import -- fast-path existence probe avoids async I/O hops on non-Treehouse thread commits when Path matches host separators.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -318,7 +321,9 @@ const make = Effect.gen(function* () {
   );
   const readIndex = Effect.fn("TreehouseLeases.readIndex")(function* () {
     if (registry === null) return [];
-    return yield* fs.readFileString(path.join(registry, "paths.json")).pipe(
+    const target = path.join(registry, "paths.json");
+    if (path.sep === NodePath.sep && !NodeFS.existsSync(target)) return [];
+    return yield* fs.readFileString(target).pipe(
       Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Index))),
       Effect.catchIf(
         (error) => "reason" in error && error.reason._tag === "NotFound",
@@ -453,7 +458,9 @@ const make = Effect.gen(function* () {
     path.join(input.root, "threads", `${Base64Url.encode(input.threadId)}.json`);
   const readBinding = Effect.fn("TreehouseLeases.readBinding")(function* (threadId: string) {
     if (registry === null) return null;
-    return yield* fs.readFileString(bindingPath({ root: registry, threadId })).pipe(
+    const target = bindingPath({ root: registry, threadId });
+    if (path.sep === NodePath.sep && !NodeFS.existsSync(target)) return null;
+    return yield* fs.readFileString(target).pipe(
       Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(Binding))),
       Effect.catchIf(
         (error) => "reason" in error && error.reason._tag === "NotFound",

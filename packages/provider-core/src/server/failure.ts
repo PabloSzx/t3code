@@ -1,3 +1,5 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
+
 import {
   GoogleAccountVerificationUrl,
   type NodeId,
@@ -101,12 +103,26 @@ const OPENCODE_GOAL_LENGTH_REJECTION =
 const CODEX_ACCESS_REQUIREMENT_REJECTION =
   /invalid value for `(approval_policy|sandbox_mode)`: `([A-Za-z]{1,32})(?:\([^`]{0,512}\)| \{[^`]{0,512}\})?` is not in the allowed set /u;
 
+// Codex 0.177+ checks access against managed `allowed_permission_profiles` instead.
+const CODEX_PERMISSION_PROFILE_REJECTION =
+  /managed requirements do not allow `(:?[A-Za-z][\w-]{0,63})`/u;
+
 const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
   previous_turn_active: "the previous turn is still running",
   attachment_unreadable: "an attachment could not be read",
   durable_input_unsupported:
     "durable steering requires Pi 1.5.0 or newer and the current T3 integration bridge",
 };
+
+/**
+ * Failure codes of a provider process that ended by itself. The Claude SDK names the first two;
+ * `makeProviderFailure` gives the last to an ACP or Codex process exit that has no code.
+ */
+export const PROVIDER_PROCESS_EXIT_CODES: ReadonlySet<string> = new Set([
+  "process_killed_by_signal",
+  "process_exited_nonzero",
+  "process_exited",
+]);
 
 /**
  * Walks a cause chain for curated text without reading arbitrary provider
@@ -117,6 +133,7 @@ function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
   readonly budgetExceeded?: true;
+  readonly processExited?: true;
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -186,6 +203,14 @@ function curatedCauseMessages(cause: unknown): {
               category: categoryMessage(),
             };
           }
+          const profile =
+            rejection === undefined ? null : CODEX_PERMISSION_PROFILE_REJECTION.exec(rejection);
+          if (profile !== null) {
+            return {
+              known: `Codex's managed requirements do not allow the \`${profile[1]}\` permission profile, which this thread's access mode uses. Switch the thread to an access mode the policy allows.`,
+              category: categoryMessage(),
+            };
+          }
           break;
         }
         case "CommandExecutionError": {
@@ -213,6 +238,7 @@ function curatedCauseMessages(cause: unknown): {
           return {
             known: `${stage}. ${guidance}`,
             category: categoryMessage(),
+            processExited: true,
           };
         }
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
@@ -328,18 +354,10 @@ function redactProviderFailureText(value: string): string {
     .trim();
 }
 
-const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
 function boundedText(value: string, maxLength: number): string {
   const redacted = redactProviderFailureText(value);
   if (redacted.length <= maxLength) return redacted;
-  const limit = Math.max(0, maxLength - 1);
-  let prefix = "";
-  for (const { segment } of graphemeSegmenter.segment(redacted)) {
-    if (prefix.length + segment.length > limit) break;
-    prefix += segment;
-  }
-  return `${prefix}…`;
+  return `${graphemePrefix(redacted, maxLength - 1)}…`;
 }
 
 const decodeVerificationUrl = Schema.decodeUnknownOption(GoogleAccountVerificationUrl);
@@ -364,7 +382,11 @@ export function makeProviderFailure(input: {
   const rawCode =
     input.code ??
     stringField(input.cause, "code") ??
-    (curated.budgetExceeded ? CONTEXT_HANDOFF_BUDGET_FAILURE_CODE : null);
+    (curated.budgetExceeded
+      ? CONTEXT_HANDOFF_BUDGET_FAILURE_CODE
+      : curated.processExited
+        ? "process_exited"
+        : null);
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));

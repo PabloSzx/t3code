@@ -15,6 +15,11 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("./workspaceEditor", () => ({ useWorkspaceEditorAction: () => state.run }));
+vi.mock("gt-react", async (importOriginal) => {
+  const gt = await importOriginal<typeof import("gt-react")>();
+  return { ...gt, useMessages: () => gt.mSource };
+});
+vi.mock("react", () => ({ useCallback: (callback: unknown) => callback }));
 vi.mock("./state/session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
     scope === AuthOrchestrationOperateScope && state.allowed.has(environmentId),

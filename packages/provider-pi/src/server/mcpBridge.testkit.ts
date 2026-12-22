@@ -89,6 +89,11 @@ export async function loadMcpBridge(
       description: "Check delegated work.",
       annotations: { readOnlyHint: false },
     },
+    {
+      name: "send_to_user",
+      description: "Show the user a Markdown message mid-turn.",
+      annotations: { readOnlyHint: true },
+    },
     { name: "preview_snapshot", description: "Inspect the collaborative browser." },
   ].map((tool) => ({
     ...tool,

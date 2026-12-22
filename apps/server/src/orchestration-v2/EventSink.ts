@@ -456,24 +456,32 @@ const layerBase: Layer.Layer<
     const publishStoredEvents = (
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: ReadonlyArray<RunOutcome>,
-    ) =>
-      commitLeaseBindings(events).pipe(
-        Effect.ignoreCause({ log: true }),
-        Effect.andThen(runOutcomes.record(outcomes)),
-        Effect.andThen(eventStore.publishCommitted(events)),
-        Effect.andThen(publishLiveEvents(events)),
-        Effect.andThen(
-          events.some(
-            ({ event }) =>
-              event.type === "thread.created" ||
-              event.type === "thread.metadata-updated" ||
-              event.type === "thread.deleted" ||
-              event.type === "thread.unarchived",
-          )
-            ? WorkspaceLifecycle.invalidate
-            : Effect.void,
-        ),
+    ) => {
+      const hasWorktreeLifecycleEvent = events.some(
+        ({ event }) =>
+          (event.type === "thread.created" && event.payload.worktreePath !== null) ||
+          event.type === "thread.metadata-updated" ||
+          event.type === "thread.deleted" ||
+          event.type === "thread.unarchived",
       );
+      const hasThreadLifecycleEvent =
+        hasWorktreeLifecycleEvent || events.some(({ event }) => event.type === "thread.created");
+      const base = runOutcomes
+        .record(outcomes)
+        .pipe(
+          Effect.andThen(eventStore.publishCommitted(events)),
+          Effect.andThen(publishLiveEvents(events)),
+        );
+      return hasWorktreeLifecycleEvent
+        ? commitLeaseBindings(events).pipe(
+            Effect.ignoreCause({ log: true }),
+            Effect.andThen(base),
+            Effect.andThen(WorkspaceLifecycle.invalidate),
+          )
+        : hasThreadLifecycleEvent
+          ? base.pipe(Effect.andThen(WorkspaceLifecycle.invalidate))
+          : base;
+    };
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);
@@ -690,44 +698,47 @@ const layerBase: Layer.Layer<
         rebindWorktrees?: boolean;
       }) {
         const storedEvents = input.events;
-        yield* Effect.forEach(
-          storedEvents,
-          (stored) =>
-            Effect.gen(function* () {
-              const event = stored.event;
-              if (
-                (event.type === "thread.created" || event.type === "thread.metadata-updated") &&
-                event.payload.worktreePath !== null
-              ) {
-                let bindWorkspace =
-                  input.rebindWorktrees === true || event.type === "thread.created";
-                let expectedPreviousPath: string | null | undefined;
-                if (!bindWorkspace && event.type === "thread.metadata-updated") {
-                  const previous = yield* projectionStore.getThread(event.threadId);
-                  if (previous.worktreePath !== event.payload.worktreePath)
-                    expectedPreviousPath = previous.worktreePath;
-                  bindWorkspace =
-                    previous.worktreePath !== event.payload.worktreePath ||
-                    previous.branch !== event.payload.branch ||
-                    (previous.deletedAt === null) !== (event.payload.deletedAt === null);
-                }
-                if (bindWorkspace)
-                  yield* leases.bindThread({
-                    path: event.payload.worktreePath,
-                    threadId: event.payload.id,
-                    sequence: stored.sequence,
-                    ...(expectedPreviousPath === undefined ? {} : { expectedPreviousPath }),
-                    ...(event.type === "thread.created" &&
-                    event.payload.lineage.relationshipToParent === "fork" &&
-                    event.payload.forkedFrom?.type === "run"
-                      ? { sourceThreadId: event.payload.forkedFrom.threadId }
-                      : {}),
-                  });
-              }
-              yield* projectionStore.apply(event);
-            }),
-          { concurrency: 1 },
+        const hasWorktreeThreadEvents = storedEvents.some(
+          ({ event }) =>
+            (event.type === "thread.created" || event.type === "thread.metadata-updated") &&
+            event.payload.worktreePath !== null,
         );
+        if (!hasWorktreeThreadEvents) {
+          yield* projectionStore.applyStoredEvents(storedEvents);
+        } else {
+          for (const stored of storedEvents) {
+            const event = stored.event;
+            if (
+              (event.type === "thread.created" || event.type === "thread.metadata-updated") &&
+              event.payload.worktreePath !== null
+            ) {
+              let bindWorkspace = input.rebindWorktrees === true || event.type === "thread.created";
+              let expectedPreviousPath: string | null | undefined;
+              if (!bindWorkspace && event.type === "thread.metadata-updated") {
+                const previous = yield* projectionStore.getThread(event.threadId);
+                if (previous.worktreePath !== event.payload.worktreePath)
+                  expectedPreviousPath = previous.worktreePath;
+                bindWorkspace =
+                  previous.worktreePath !== event.payload.worktreePath ||
+                  previous.branch !== event.payload.branch ||
+                  (previous.deletedAt === null) !== (event.payload.deletedAt === null);
+              }
+              if (bindWorkspace)
+                yield* leases.bindThread({
+                  path: event.payload.worktreePath,
+                  threadId: event.payload.id,
+                  sequence: stored.sequence,
+                  ...(expectedPreviousPath === undefined ? {} : { expectedPreviousPath }),
+                  ...(event.type === "thread.created" &&
+                  event.payload.lineage.relationshipToParent === "fork" &&
+                  event.payload.forkedFrom?.type === "run"
+                    ? { sourceThreadId: event.payload.forkedFrom.threadId }
+                    : {}),
+                });
+            }
+            yield* projectionStore.applyStoredEvents([stored]);
+          }
+        }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);
       });

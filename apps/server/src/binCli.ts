@@ -326,7 +326,7 @@ function makeSubcommandEntries(
     {
       name: "repair-treehouse",
       description:
-        "Inspect and repair interrupted Treehouse worktree removals offline while T3 Code is stopped.",
+        "With T3 stopped, restore only missing tracked files in an interrupted Treehouse checkout and protect it from expiry.",
       load: () => import("./cli/repairTreehouse.ts").then((m) => m.repairTreehouseCommand),
     },
     {

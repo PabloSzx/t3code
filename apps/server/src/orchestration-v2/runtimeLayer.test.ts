@@ -6197,16 +6197,18 @@ it.layer(Layer.fresh(layerTest))("automatic PR watches", (it) => {
           ...key,
           watching: false,
         });
-        yield* orchestrator
-          .dispatch({
-            type: "thread.pull-request.watch",
-            commandId: CommandId.make(`auto-stale-${suffix}`),
-            threadId: parentId,
-            ...key,
-            automatic: true,
-            watching: true,
-          })
-          .pipe(Effect.flip);
+        const staleAutoWatch = yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`auto-stale-${suffix}`),
+          threadId: parentId,
+          ...key,
+          automatic: true,
+          watching: true,
+        });
+        assert.deepEqual(staleAutoWatch.storedEvents, []);
+        assert.isUndefined(
+          (yield* orchestrator.getThreadShell(parentId))?.pullRequests?.[0]?.watch,
+        );
         assert.isTrue((yield* maintenance.rebuild).valid);
         yield* reactor.sweep;
         assert.isUndefined(

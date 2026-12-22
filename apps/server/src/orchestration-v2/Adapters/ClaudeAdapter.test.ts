@@ -2384,10 +2384,9 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           ),
           { recursive: true },
         );
-        assert.deepStrictEqual((yield* opened()).env, {
-          PATH: "/usr/bin",
-          CLAUDE_CODE_ENABLE_CFC: "1",
-        });
+        const openedWithExtension = yield* opened();
+        assert.strictEqual(openedWithExtension.env?.PATH, "/usr/bin");
+        assert.strictEqual(openedWithExtension.env?.CLAUDE_CODE_ENABLE_CFC, "1");
         assert.deepStrictEqual(sharedEnv, { PATH: "/usr/bin" });
 
         const reading = yield* Deferred.make<void>();

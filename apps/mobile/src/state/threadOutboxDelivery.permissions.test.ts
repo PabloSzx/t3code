@@ -1,7 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -61,7 +60,6 @@ const state = vi.hoisted(() => ({
     session: null,
   },
   config: {
-    settings: undefined as unknown as typeof DEFAULT_SERVER_SETTINGS,
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
     environment: { capabilities: {} },
@@ -130,7 +128,7 @@ vi.mock("./git", async () => ({
 }));
 vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
-vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "deadbeef" }));
+vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid" }));
 vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepare }));
 vi.mock("./composer-attachment-uploads", () => ({ uploadComposerAttachmentShared: vi.fn() }));
 vi.mock("./thread-outbox", async () => {
@@ -263,7 +261,6 @@ function startDelivery(): void {
 }
 
 beforeEach(() => {
-  state.config.settings = DEFAULT_SERVER_SETTINGS;
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
@@ -296,32 +293,6 @@ beforeEach(() => {
 });
 
 describe("queued PR checkout", () => {
-  it("sends a generated placeholder with the target environment's static prefix", async () => {
-    state.config.settings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      branchNamingMode: "static",
-      branchNamePrefix: "pablosaez/",
-    };
-    setOperateGrant("secondary", true);
-    await state.manager.enqueue(
-      message({
-        threadId: ThreadId.make("new-worktree"),
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-        creation: {
-          projectId: ProjectId.make("project"),
-          projectCwd: "/repo",
-          workspaceMode: "worktree",
-          branch: "main",
-          worktreePath: null,
-        },
-      }),
-    );
-    await runDrain();
-    expect(state.start.mock.calls[0]?.[0].input.bootstrap.prepareWorktree.branch).toBe(
-      "pablosaez/t3-deadbeef",
-    );
-    expect(remaining()).toEqual([]);
-  });
   const queuedPullRequest = () =>
     message({
       threadId: ThreadId.make("new-pr-thread"),

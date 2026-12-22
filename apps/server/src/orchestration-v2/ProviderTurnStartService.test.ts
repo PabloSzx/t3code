@@ -30,7 +30,7 @@ import {
   makeRunningProvider,
 } from "./ProviderTurnStartService.testkit.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 // Stop at the committed start command so the checkout can change before the worker claims it.

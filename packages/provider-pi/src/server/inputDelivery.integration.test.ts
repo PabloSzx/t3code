@@ -57,12 +57,9 @@ async function createNativeHarness({
   });
   const notifications: string[] = [];
   const inputs: string[] = [];
-  const source = NodeModule.stripTypeScriptTypes(
-    PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
-      "export default async function",
-      "async function",
-    ),
-  );
+  const source = NodeModule.stripTypeScriptTypes(PI_T3_MCP_EXTENSION_SOURCE)
+    .replace(/^import [^;]+ from "(?:node:[^"]+|@earendil-works\/pi-coding-agent|typebox)";/gm, "")
+    .replace("export default async function", "async function");
   const bridge: Pi.ExtensionFactory = async (pi) => {
     await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
       process: { env: {}, argv: [] },

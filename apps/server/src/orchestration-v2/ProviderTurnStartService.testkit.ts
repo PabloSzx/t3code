@@ -15,7 +15,10 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import { makeCapturingCodexAdapter, type CapturedTurn } from "./testkit/CapturingCodexAdapter.ts";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../../testkit/CapturingCodexAdapter.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ServerConfig from "../config.ts";
@@ -64,6 +67,21 @@ export const layerWithProject = ({
           onNativeChange?.("create");
           return {} as never;
         }),
+    }),
+    Layer.mock(ProjectStore.ProjectStoreV2)({
+      get: (projectId) =>
+        workspaceRoot === undefined
+          ? Effect.succeedNone
+          : Effect.succeedSome({
+              projectId,
+              title: "Workspace",
+              workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+              deletedAt: null,
+            } as never),
     }),
     Layer.mock(ProjectService.ProjectService)({
       getById: (id) =>
@@ -128,31 +146,29 @@ export const makeRunningProvider = Effect.fn("TurnStartTest.makeRunningProvider"
   const original = yield* base.getCapabilities();
   const capabilities = { ...original, turns: { ...original.turns, supportsDurableSteering: true } };
   const turns = yield* Queue.unbounded<{
-    turn: ProviderAdapter.ProviderAdapterV2TurnInput;
-    events: Queue.Queue<
-      ProviderAdapter.ProviderAdapterV2Event,
-      ProviderAdapter.ProviderAdapterV2Error
-    >;
+    turn: ProviderAdapter.ProviderAdapterTurnInput;
+    events: Queue.Queue<ProviderAdapter.ProviderAdapterEvent, ProviderAdapter.ProviderAdapterError>;
   }>();
-  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+  const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
     ...base,
     getCapabilities: () => Effect.succeed(capabilities),
     openSession: Effect.fn("TurnStartTest.openSession")(function* (input) {
       const session = yield* base.openSession(input);
       const events = yield* Queue.unbounded<
-        ProviderAdapter.ProviderAdapterV2Event,
-        ProviderAdapter.ProviderAdapterV2Error
+        ProviderAdapter.ProviderAdapterEvent,
+        ProviderAdapter.ProviderAdapterError
       >();
       return {
         ...session,
         providerSession: { ...session.providerSession, capabilities },
         events: Stream.fromQueue(events),
         startTurn: Effect.fn("TurnStartTest.startTurn")(function* (
-          turn: ProviderAdapter.ProviderAdapterV2TurnInput,
+          turn: ProviderAdapter.ProviderAdapterTurnInput,
         ) {
           yield* Queue.offer(events, {
             type: "provider_turn.updated",
             driver: session.driver,
+            threadId: turn.threadId,
             providerTurn: {
               id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
               providerThreadId: turn.providerThread.id,
@@ -216,7 +232,9 @@ export const layerRealGit = GitWorkflow.layer.pipe(
       Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({}),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
       Layer.mock(ProjectStore.ProjectStoreV2)({}),
-      Layer.mock(PullRequestService.PullRequestService)({}),
+      Layer.mock(PullRequestService.PullRequestService)({
+        pollsChecks: () => false,
+      }),
       ServerSettings.layerTest(),
     ),
   ),

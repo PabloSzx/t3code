@@ -2088,31 +2088,33 @@ process.exit(1);
         const restored: string[] = [];
         const checkpoints = yield* CheckpointService.CheckpointServiceV2.pipe(
           Effect.provide(
-            CheckpointService.layer.pipe(
-              Layer.provide(
-                Layer.mergeAll(
-                  IdAllocator.layer,
-                  Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
-                  Layer.mock(CheckpointStore.CheckpointStore)({
-                    isGitRepository: () => Effect.succeed(true),
-                    hasCheckpointRef: (input) =>
-                      Effect.succeed(capturedRefs.has(input.checkpointRef)),
-                    captureCheckpoint: (input) =>
-                      Effect.sync(() => {
-                        captured.push(input.cwd);
-                        capturedRefs.add(input.checkpointRef);
-                        return null;
-                      }),
-                    restoreCheckpoint: (input) =>
-                      Effect.sync(() => {
-                        restored.push(input.cwd);
-                        return true;
-                      }),
-                    deleteCheckpointRefs: () => Effect.void,
-                  }),
+            yield* Layer.build(
+              CheckpointService.layer.pipe(
+                Layer.provide(
+                  Layer.mergeAll(
+                    IdAllocator.layer,
+                    Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
+                    Layer.mock(CheckpointStore.CheckpointStore)({
+                      isGitRepository: () => Effect.succeed(true),
+                      hasCheckpointRef: (input) =>
+                        Effect.succeed(capturedRefs.has(input.checkpointRef)),
+                      captureCheckpoint: (input) =>
+                        Effect.sync(() => {
+                          captured.push(input.cwd);
+                          capturedRefs.add(input.checkpointRef);
+                          return null;
+                        }),
+                      restoreCheckpoint: (input) =>
+                        Effect.sync(() => {
+                          restored.push(input.cwd);
+                          return true;
+                        }),
+                      deleteCheckpointRefs: () => Effect.void,
+                    }),
+                  ),
                 ),
+                Layer.provide(NodeCrypto.layer),
               ),
-              Layer.provide(NodeCrypto.layer),
             ),
           ),
         );

@@ -1,11 +1,12 @@
 import {
+  DEFAULT_SERVER_SETTINGS,
   GitCommandError,
   TreehousePoolCapacity,
   WorkspaceOperation,
   type ProjectId,
   type VcsCreateWorktreeInput,
 } from "@t3tools/contracts";
-import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
+import { buildTemporaryWorktreeBranchName, formatGeneratedBranchName } from "@t3tools/shared/git";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -19,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { LeaseInventory, type LeaseInventoryEntry } from "../workspace/LeaseCleanupQueue.ts";
@@ -102,7 +104,11 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
-  const settings = yield* ServerSettings.ServerSettingsService;
+  const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const readSettings = Option.match(settingsOption, {
+    onNone: () => Effect.succeed(DEFAULT_SERVER_SETTINGS),
+    onSome: (service) => service.getSettings,
+  });
   const leases = yield* TreehouseLeases.TreehouseLeaseStore.pipe(
     Effect.provide(TreehouseLeases.layer),
   );
@@ -173,7 +179,7 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new TreehouseLeaseError({ path: input.path, reason: "missing" });
       }
-      const current = yield* settings.getSettings;
+      const current = yield* readSettings;
       if (options.resume === undefined && !current.treehouseWorktreesEnabled) return null;
       if (input.path != null && options.native === true) return null;
       if (input.path != null)
@@ -344,7 +350,7 @@ const make = Effect.gen(function* () {
   return TreehouseWorktrees.of({
     capacity: Effect.fn("TreehouseWorktrees.capacity")(
       function* (input) {
-        const current = yield* settings.getSettings;
+        const current = yield* readSettings;
         if (!current.treehouseWorktreesEnabled) return null;
         const binary = current.treehouseBinaryPath || "treehouse";
         if (binary !== "treehouse" && !path.isAbsolute(binary)) {
@@ -408,7 +414,7 @@ const make = Effect.gen(function* () {
         ),
     ),
     listLeases: Effect.gen(function* () {
-      const current = yield* settings.getSettings;
+      const current = yield* readSettings;
       const pools = new Set<string>();
       for (const held of yield* leases.listHeld()) {
         const pool = yield* treehousePoolForPath(held.path);
@@ -742,20 +748,20 @@ const make = Effect.gen(function* () {
                     );
                   });
                   if (occupied) {
-                    const current = yield* settings.getSettings;
+                    const current = yield* readSettings;
                     const naming =
                       input.projectId === undefined
                         ? current
                         : resolveProjectSettings(current, input.projectId).settings;
                     const token = Hex.encode(yield* random.randomBytes(16));
-                    recoveryBranch = buildTemporaryWorktreeBranchName({
-                      randomHex: () => token,
-                      naming: {
-                        mode: naming.branchNamingMode,
-                        prefix: naming.branchNamePrefix,
-                        instructions: naming.branchNameInstructions,
-                      },
-                    });
+                    recoveryBranch =
+                      naming.branchNamingMode === "static" || naming.branchNamingMode === "custom"
+                        ? formatGeneratedBranchName(token.slice(0, 8), {
+                            mode: naming.branchNamingMode,
+                            prefix: naming.branchNamePrefix,
+                            instructions: "",
+                          })
+                        : buildTemporaryWorktreeBranchName(() => token);
                   }
                 }
                 const resuming = yield* leases.withLock({

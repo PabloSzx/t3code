@@ -32,13 +32,16 @@ import { fixture, testLayer } from "./vcs/TreehouseWorktrees.testkit.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 
 // Ports these fixtures never reach: no checkout belongs to a task folder or awaits a settle script.
 const idleCleanupPorts = Layer.mergeAll(
+  ThreadCommandExecutor.layer,
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
   Layer.mock(PendingSettleScripts.PendingSettleScripts)({
     has: () => false,
+    isQueued: () => false,
     track: () => (effect) => effect,
     unstarted: [],
   }),

@@ -457,30 +457,26 @@ const layerBase: Layer.Layer<
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: ReadonlyArray<RunOutcome>,
     ) => {
-      const hasWorktreeLifecycleEvent = events.some(
+      const hasThreadLifecycleEvent = events.some(
         ({ event }) =>
-          (event.type === "thread.created" && event.payload.worktreePath !== null) ||
+          event.type === "thread.created" ||
           event.type === "thread.metadata-updated" ||
           event.type === "thread.deleted" ||
           event.type === "thread.unarchived",
       );
-      const hasThreadLifecycleEvent =
-        hasWorktreeLifecycleEvent || events.some(({ event }) => event.type === "thread.created");
       const base = runOutcomes
         .record(outcomes)
         .pipe(
           Effect.andThen(eventStore.publishCommitted(events)),
           Effect.andThen(publishLiveEvents(events)),
         );
-      return hasWorktreeLifecycleEvent
+      return hasThreadLifecycleEvent
         ? commitLeaseBindings(events).pipe(
             Effect.ignoreCause({ log: true }),
             Effect.andThen(base),
             Effect.andThen(WorkspaceLifecycle.invalidate),
           )
-        : hasThreadLifecycleEvent
-          ? base.pipe(Effect.andThen(WorkspaceLifecycle.invalidate))
-          : base;
+        : base;
     };
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.

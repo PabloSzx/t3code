@@ -386,6 +386,7 @@ interface PendingPiPrompt {
   readonly node: OrchestrationV2ExecutionNode;
   readonly turnItem: OrchestrationV2TurnItem;
   readonly customAnswerRoute: PiCustomAnswerRoute | undefined;
+  readonly owningToolCallId: string | undefined;
 }
 
 /**
@@ -1991,15 +1992,18 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       const cancelPrompt = Effect.fn("PiAdapter.cancelPrompt")(function* (
         pending: PendingPiPrompt,
         resolvedAt: DateTime.Utc,
+        options?: { readonly sendResponse?: boolean },
       ) {
         if (pending.expirationFiber !== null) yield* Fiber.interrupt(pending.expirationFiber);
-        yield* connection
-          .send({
-            type: "extension_ui_response",
-            id: pending.nativeRequestId,
-            cancelled: true,
-          })
-          .pipe(Effect.ignore);
+        if (options?.sendResponse !== false) {
+          yield* connection
+            .send({
+              type: "extension_ui_response",
+              id: pending.nativeRequestId,
+              cancelled: true,
+            })
+            .pipe(Effect.ignore);
+        }
         pending.runtimeRequest = {
           ...pending.runtimeRequest,
           status: "cancelled",
@@ -2026,6 +2030,22 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             updatedAt: resolvedAt,
           },
         });
+      });
+
+      const clearCompletedToolPrompts = Effect.fn("PiAdapter.clearCompletedToolPrompts")(function* (
+        toolCallId: string,
+        resolvedAt: DateTime.Utc,
+      ) {
+        const matching: Array<[string, PendingPiPrompt]> = [];
+        for (const entry of pendingPrompts.entries()) {
+          if (entry[1].owningToolCallId === toolCallId) {
+            matching.push(entry);
+          }
+        }
+        for (const [requestId, pending] of matching) {
+          pendingPrompts.delete(requestId);
+          yield* cancelPrompt(pending, resolvedAt, { sendResponse: false });
+        }
       });
 
       const cancelPendingPrompts = Effect.fn("PiAdapter.cancelPendingPrompts")(function* (
@@ -2252,9 +2272,21 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           completedAt: null,
           updatedAt: createdAt,
         };
+        const activeToolArgs =
+          turn === null
+            ? undefined
+            : new Map(
+                Array.from(turn.toolArgs.entries()).filter(([toolCallId]) =>
+                  openTools.has(toolCallId),
+                ),
+              );
         const askUser =
-          method === "select" && turn !== null
-            ? piAskUserSingleSelectQuestion(nativeRequestId, title, event, turn.toolArgs)
+          method === "select" && activeToolArgs !== undefined
+            ? piAskUserSingleSelectQuestion(nativeRequestId, title, event, activeToolArgs)
+            : undefined;
+        const askUserMultiToolCallId =
+          askUser === undefined && method === "input" && activeToolArgs !== undefined
+            ? piAskUserMultiSelectToolCallId(title, event, activeToolArgs)
             : undefined;
         const turnItem: OrchestrationV2TurnItem =
           method === "confirm"
@@ -2282,6 +2314,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           node,
           turnItem,
           customAnswerRoute: askUser?.customAnswerRoute,
+          owningToolCallId: askUser?.toolCallId ?? askUserMultiToolCallId,
         };
         pendingPrompts.set(String(requestId), pending);
         yield* emit({
@@ -2887,6 +2920,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           case "tool_execution_end": {
             const targetTurn = openToolTurn ?? turn;
             if (targetTurn !== null) yield* emitToolItem(targetTurn, event, "end");
+            const endedToolCallId = recordString(event, "toolCallId");
+            if (endedToolCallId !== undefined) {
+              yield* clearCompletedToolPrompts(endedToolCallId, yield* DateTime.now);
+            }
             return;
           }
           case "compaction_start": {
@@ -5933,9 +5970,45 @@ function piQuestion(
 const rpivField = (input: unknown, key: string) =>
   recordString(input, key)?.replace(/\r\n/g, "\n").replace(/\r/g, "");
 
-const rpivOptionLine = (option: unknown, index: number) =>
+const rpivOptionLineMatches = (line: unknown, option: unknown, index: number): line is string => {
+  if (typeof line !== "string") return false;
+  const label = rpivField(option, "label");
+  const description = rpivField(option, "description");
+  if (label === undefined || description === undefined) return false;
   // oxlint-disable-next-line t3code/no-em-dash-copy -- Matches the extension's option line format.
-  `${index + 1}. ${rpivField(option, "label")} — ${rpivField(option, "description")}`;
+  const plain = `${index + 1}. ${label} — ${description}`;
+  if (line === plain) return true;
+  if (recordField(option, "recommended") !== true) return false;
+  // The extension inserts a localized " [<Recommended>]" tag between label and " — description".
+  const prefix = `${index + 1}. ${label} [`;
+  // oxlint-disable-next-line t3code/no-em-dash-copy -- Matches the extension's option line format.
+  const suffix = `] — ${description}`;
+  return (
+    line.startsWith(prefix) &&
+    line.endsWith(suffix) &&
+    line.length > prefix.length + suffix.length &&
+    !line.slice(prefix.length, line.length - suffix.length).includes("]")
+  );
+};
+
+const rpivCandidateOptionSets = (question: unknown): ReadonlyArray<ReadonlyArray<unknown>> => {
+  const sets: Array<ReadonlyArray<unknown>> = [];
+  const encodedVariants = rpivDecoded(recordField(question, "variants"), Array.isArray);
+  if (Array.isArray(encodedVariants)) {
+    for (const rawVariant of encodedVariants) {
+      const variant = rpivDecoded(rawVariant, Predicate.isObject);
+      const variantOptions = rpivDecoded(recordField(variant, "options"), Array.isArray);
+      if (Array.isArray(variantOptions)) {
+        sets.push(variantOptions.map((option) => rpivDecoded(option, Predicate.isObject)));
+      }
+    }
+  }
+  const encodedOptions = rpivDecoded(recordField(question, "options"), Array.isArray);
+  if (Array.isArray(encodedOptions)) {
+    sets.push(encodedOptions.map((option) => rpivDecoded(option, Predicate.isObject)));
+  }
+  return sets;
+};
 
 /** The extension folds option previews into the select title, the only place clients show them. */
 const rpivPreviewBlock = (options: ReadonlyArray<unknown>) => {
@@ -5961,9 +6034,9 @@ const rpivDecoded = (value: unknown, isShape: (parsed: unknown) => boolean) => {
 
 /**
  * @juicesharp/rpiv-ask-user-question asks a single-select question over RPC as a select of
- * "N. label — description" lines plus a trailing "Type something." entry. Rebuild the question
- * from the tool call's arguments; each option answers with its original line, which the extension
- * maps back to that option.
+ * "N. label — description" (or "N. label [Recommended] — description") lines plus a trailing
+ * "Type something." entry. Rebuild the question from the tool call's arguments; each option
+ * answers with its original line, which the extension maps back to that option.
  */
 function piAskUserSingleSelectQuestion(
   questionId: string,
@@ -5971,13 +6044,17 @@ function piAskUserSingleSelectQuestion(
   event: PiRpcRecord,
   toolArgs: ReadonlyMap<string, unknown>,
 ):
-  | { question: OrchestrationV2UserInputQuestion; customAnswerRoute: PiCustomAnswerRoute }
+  | {
+      question: OrchestrationV2UserInputQuestion;
+      customAnswerRoute: PiCustomAnswerRoute;
+      toolCallId: string;
+    }
   | undefined {
   const lines = event["options"];
   if (!Array.isArray(lines) || lines.length < 2) return undefined;
   const sentinel = lines.at(-1);
   if (typeof sentinel !== "string") return undefined;
-  for (const args of toolArgs.values()) {
+  for (const [toolCallId, args] of toolArgs.entries()) {
     const questions = rpivDecoded(recordField(args, "questions"), Array.isArray);
     if (!Array.isArray(questions)) continue;
     for (const entry of questions) {
@@ -5987,36 +6064,76 @@ function piAskUserSingleSelectQuestion(
       if (recordField(question, "multiSelect") === true || !text?.trim()) continue;
       const prefix = header ? `[${header}] ` : "";
       if (!title.startsWith(`${prefix}${text}`)) continue;
-      const encodedOptions = rpivDecoded(recordField(question, "options"), Array.isArray);
-      if (!Array.isArray(encodedOptions) || encodedOptions.length !== lines.length - 1) continue;
-      const options = encodedOptions.map((option) => rpivDecoded(option, Predicate.isObject));
-      const body = `${text}${rpivPreviewBlock(options)}`;
-      if (title !== `${prefix}${body}`) continue;
-      if (!options.every((option, index) => lines[index] === rpivOptionLine(option, index))) {
-        continue;
+      for (const options of rpivCandidateOptionSets(question)) {
+        if (options.length !== lines.length - 1) continue;
+        const body = `${text}${rpivPreviewBlock(options)}`;
+        if (title !== `${prefix}${body}`) continue;
+        if (!options.every((option, index) => rpivOptionLineMatches(lines[index], option, index))) {
+          continue;
+        }
+        const optionLines = lines.slice(0, -1) as Array<string>;
+        return {
+          toolCallId,
+          question: {
+            id: questionId,
+            header: header?.trim() || "Question",
+            question: body.trim(),
+            options: options.map((option, index) => {
+              const label = rpivField(option, "label")?.trim() || `Option ${index + 1}`;
+              return {
+                label,
+                description: rpivField(option, "description")?.trim() || label,
+                value: optionLines[index]!,
+              };
+            }),
+          },
+          // The follow-up repeats the option lines; only its trailing instruction is localized.
+          customAnswerRoute: {
+            optionLines,
+            sentinel,
+            followUpTitlePrefix: `${prefix}${text}\n\n${optionLines.join("\n")}\n\n`,
+          },
+        };
       }
-      const optionLines = lines.slice(0, -1);
-      return {
-        question: {
-          id: questionId,
-          header: header?.trim() || "Question",
-          question: body.trim(),
-          options: options.map((option, index) => {
-            const label = rpivField(option, "label")?.trim() || `Option ${index + 1}`;
-            return {
-              label,
-              description: rpivField(option, "description")?.trim() || label,
-              value: rpivOptionLine(option, index),
-            };
-          }),
-        },
-        // The follow-up repeats the option lines; only its trailing instruction is localized.
-        customAnswerRoute: {
-          optionLines,
-          sentinel,
-          followUpTitlePrefix: `${prefix}${text}\n\n${optionLines.join("\n")}\n\n`,
-        },
-      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Identify the owning `ask_user_question` tool call for a multi-select RPC input dialog so
+ * `tool_execution_end` can clear a prompt that timed out inside the extension.
+ */
+function piAskUserMultiSelectToolCallId(
+  title: string,
+  event: PiRpcRecord,
+  toolArgs: ReadonlyMap<string, unknown>,
+): string | undefined {
+  const placeholder = recordString(event, "placeholder");
+  if (placeholder === undefined || placeholder.length === 0) return undefined;
+  for (const [toolCallId, args] of toolArgs.entries()) {
+    const questions = rpivDecoded(recordField(args, "questions"), Array.isArray);
+    if (!Array.isArray(questions)) continue;
+    for (const entry of questions) {
+      const question = rpivDecoded(entry, Predicate.isObject);
+      const text = rpivField(question, "question");
+      const header = rpivField(question, "header");
+      if (recordField(question, "multiSelect") !== true || !text?.trim()) continue;
+      const prefix = header ? `[${header}] ` : "";
+      const head = `${prefix}${text}\n\n`;
+      if (!title.startsWith(head)) continue;
+      const rest = title.slice(head.length);
+      const optionBlockEnd = rest.indexOf("\n\n");
+      if (optionBlockEnd <= 0) continue;
+      const lines = rest.slice(0, optionBlockEnd).split("\n");
+      for (const options of rpivCandidateOptionSets(question)) {
+        if (
+          options.length === lines.length &&
+          options.every((option, index) => rpivOptionLineMatches(lines[index], option, index))
+        ) {
+          return toolCallId;
+        }
+      }
     }
   }
   return undefined;

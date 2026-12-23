@@ -2866,6 +2866,220 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "renders recommended and conditional ask_user_question selects and clears timed-out prompts when the tool ends",
+    Effect.gen(function* () {
+      const { fake, harness, thread } = yield* openPi();
+      yield* thread.startTurn("Hello pi");
+      yield* fake.takeRequest("prompt");
+      const continueLine =
+        "1. Continue to planning (Recommended) [Recommended] — Proceed to review planning";
+      const stopLine = "2. Stop after briefing — Stop here";
+      const variantLine = "1. 2-slot baseline (Recommended) [Recommended] — Lead + skeptic";
+      const variantAltLine = "2. 3-slot review — Extra specialist";
+      yield* fake.emitAll(
+        pi.toolStart("ask-call", "ask_user_question", {
+          timeoutSeconds: 60,
+          questions: [
+            {
+              id: "next",
+              header: "Next step",
+              question: "Continue to review-plan selection?",
+              options: [
+                {
+                  id: "continue",
+                  label: "Continue to planning (Recommended)",
+                  description: "Proceed to review planning",
+                  recommended: true,
+                },
+                {
+                  id: "stop",
+                  label: "Stop after briefing",
+                  description: "Stop here",
+                },
+              ],
+            },
+            {
+              header: "Review plan",
+              question: "Which review plan should we run?",
+              variants: [
+                {
+                  when: { questionId: "next", selectedOptionId: "continue" },
+                  options: [
+                    {
+                      label: "2-slot baseline (Recommended)",
+                      description: "Lead + skeptic",
+                      recommended: true,
+                    },
+                    {
+                      label: "3-slot review",
+                      description: "Extra specialist",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+        {
+          ...pi.select("ui-ask-recommended", "[Next step] Continue to review-plan selection?", [
+            continueLine,
+            stopLine,
+            "3. Type something.",
+          ]),
+          timeout: 65_000,
+        },
+      );
+
+      const firstItem = yield* awaitItem(
+        harness,
+        "user_input_request",
+        (item) => item.nativeItemRef?.nativeId === "ui-ask-recommended",
+      );
+      const firstQuestion = decodeQuestions(firstItem.questions)[0]!;
+      assert.deepEqual(
+        {
+          header: firstQuestion.header,
+          question: firstQuestion.question,
+          options: firstQuestion.options.map(({ label, description, value }) => ({
+            label,
+            description,
+            value,
+          })),
+        },
+        {
+          header: "Next step",
+          question: "Continue to review-plan selection?",
+          options: [
+            {
+              label: "Continue to planning (Recommended)",
+              description: "Proceed to review planning",
+              value: continueLine,
+            },
+            {
+              label: "Stop after briefing",
+              description: "Stop here",
+              value: stopLine,
+            },
+          ],
+        },
+      );
+
+      // Answer the first question, then verify conditional variant options with [Recommended] also render structured.
+      yield* harness.session.respondToRuntimeRequest({
+        requestId: firstItem.requestId,
+        answers: { [firstQuestion.id]: firstQuestion.options[0]!.value },
+      });
+      assert.deepEqual(yield* fake.takeRequest("extension_ui_response"), {
+        type: "extension_ui_response",
+        id: "ui-ask-recommended",
+        value: continueLine,
+      });
+
+      yield* fake.emit(
+        pi.select("ui-ask-variant", "[Review plan] Which review plan should we run?", [
+          variantLine,
+          variantAltLine,
+          "3. Type something.",
+        ]),
+      );
+      const variantItem = yield* awaitItem(
+        harness,
+        "user_input_request",
+        (item) => item.nativeItemRef?.nativeId === "ui-ask-variant",
+      );
+      const variantQuestion = decodeQuestions(variantItem.questions)[0]!;
+      assert.deepEqual(
+        {
+          header: variantQuestion.header,
+          question: variantQuestion.question,
+          options: variantQuestion.options.map(({ label, description, value }) => ({
+            label,
+            description,
+            value,
+          })),
+        },
+        {
+          header: "Review plan",
+          question: "Which review plan should we run?",
+          options: [
+            {
+              label: "2-slot baseline (Recommended)",
+              description: "Lead + skeptic",
+              value: variantLine,
+            },
+            {
+              label: "3-slot review",
+              description: "Extra specialist",
+              value: variantAltLine,
+            },
+          ],
+        },
+      );
+
+      // When ask_user_question finishes on its own (e.g. its internal timeout auto-selected),
+      // T3 clears the pending dialog immediately without waiting for the host's grace timeout.
+      yield* fake.emit(
+        pi.toolEnd(
+          "ask-call",
+          "ask_user_question",
+          textResult(
+            'Questionnaire timed out without user interaction. Recommended choices were selected automatically: "Which review plan should we run?"="2-slot baseline (Recommended)".',
+          ),
+        ),
+      );
+      const cleared = yield* awaitItem(
+        harness,
+        "user_input_request",
+        (item) => item.nativeItemRef?.nativeId === "ui-ask-variant" && item.status === "cancelled",
+      );
+      assert.equal(cleared.status, "cancelled");
+      assert.isEmpty(
+        fake.requestsOf("extension_ui_response").filter((r) => r["id"] === "ui-ask-variant"),
+      );
+
+      // Multi-select input dialogs also clear when their owning ask_user_question tool completes.
+      yield* fake.emitAll(
+        pi.toolStart("ask-multi-call", "ask_user_question", {
+          timeoutSeconds: 60,
+          questions: [
+            {
+              header: "Checks",
+              question: "Which checks should run?",
+              multiSelect: true,
+              options: [
+                { label: "Lint", description: "Run linter", recommended: true },
+                { label: "Tests", description: "Run test suite" },
+              ],
+            },
+          ],
+        }),
+        pi.input(
+          "ui-ask-multi",
+          "[Checks] Which checks should run?\n\n1. Lint [Recommended] — Run linter\n2. Tests — Run test suite\n\nEnter the numbers of all that apply.",
+          "1,3",
+        ),
+      );
+      yield* awaitItem(
+        harness,
+        "user_input_request",
+        (item) => item.nativeItemRef?.nativeId === "ui-ask-multi" && item.status === "waiting",
+      );
+      yield* fake.emit(
+        pi.toolEnd("ask-multi-call", "ask_user_question", textResult("Questionnaire timed out")),
+      );
+      const clearedMulti = yield* awaitItem(
+        harness,
+        "user_input_request",
+        (item) => item.nativeItemRef?.nativeId === "ui-ask-multi" && item.status === "cancelled",
+      );
+      assert.equal(clearedMulti.status, "cancelled");
+      assert.isEmpty(
+        fake.requestsOf("extension_ui_response").filter((r) => r["id"] === "ui-ask-multi"),
+      );
+    }),
+  );
+
+  piTest(
     "answers each ask_user_question custom text through its follow-up input and keeps blank-placeholder titles",
     Effect.gen(function* () {
       const { fake, harness, thread } = yield* openPi();

@@ -11156,6 +11156,8 @@
   "a294d1740aa48375": "Press shortcut…",
   "9648647691fbd9e4": "Change shortcut",
   "5d79960ab601b701": "Choose shortcut",
+  "e4a37843d8ea2d5c": [["stranded"], " awaiting operator verification after interrupted cleanup."],
+  "8e3d824a4706604e": [["quarantined"], " quarantined after incomplete acquisition."],
   "2fbd421139ce3c29": "Go back",
   "c4828c33d09ed09c": "Go forward",
   "18600b36873c0a35": "T3 Code home",

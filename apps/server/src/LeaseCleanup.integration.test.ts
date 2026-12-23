@@ -382,10 +382,19 @@ it.effect.each(["intact", "partial", "markerless", "repaired"] as const)(
       const report = yield* cleanup.runNow;
       assert.equal(report.counts.removed, 0, JSON.stringify(report.entries));
       assert.isTrue(yield* f.fs.exists(f.slot));
-      if (state === "repaired") yield* f.leases.assertThread({ path: f.slot, threadId: "sub-c" });
-      else
+      if (state === "repaired") {
+        assert.equal(report.counts.failed, 0, JSON.stringify(report.entries));
+        yield* f.leases.assertThread({ path: f.slot, threadId: "sub-c" });
+      } else {
+        assert.equal(report.counts.failed, 1, JSON.stringify(report.entries));
+        assert.equal(
+          report.entries.find((entry) => entry.path === f.slot)?.outcome,
+          "failed",
+          JSON.stringify(report.entries),
+        );
         assert.isFalse(
           (yield* f.leases.releasedThread({ path: f.slot, threadId: "sub-c" }))?.record.returned,
         );
+      }
     }).pipe(Effect.provide(testLayer)),
 );

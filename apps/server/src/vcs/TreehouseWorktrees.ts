@@ -94,10 +94,18 @@ const isLeaseError = Schema.is(TreehouseLeaseError);
 const isSpawnError = Schema.is(ProcessRunner.ProcessSpawnError);
 const isTimeoutError = Schema.is(ProcessRunner.ProcessTimeoutError);
 const TREEHOUSE_COMMAND_TIMEOUT = "15 minutes";
+/** Treehouse `cmd.ExitDestroyRefused`: single-target `destroy` refused before starting removal. */
+const TREEHOUSE_EXIT_DESTROY_REFUSED = 5;
 const decodeLease = Schema.decodeEffect(Schema.fromJsonString(TreehouseLease));
 const decodeCapacity = Schema.decodeEffect(Schema.fromJsonString(TreehousePoolCapacity));
 const decodeInventoryLease = Schema.decodeUnknownEffect(TreehouseLease);
 const decodeAcquiredAt = Schema.decodeEffect(Schema.DateTimeUtcFromString);
+
+const firstMeaningfulLine = (text: string): string | undefined =>
+  text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
 
 const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
@@ -135,6 +143,10 @@ const make = Effect.gen(function* () {
               .map((line) => line.trim())
               .find((line) => /^all \d+ worktrees are in use/i.test(line))
           : undefined;
+      const destroyDiagnostic =
+        input.command !== "git" && input.args[0] === "destroy"
+          ? (firstMeaningfulLine(output.stderr) ?? firstMeaningfulLine(output.stdout))
+          : undefined;
       return yield* new GitCommandError({
         operation: "TreehouseWorktrees.run",
         command: input.command,
@@ -142,7 +154,9 @@ const make = Effect.gen(function* () {
         detail:
           poolFull !== undefined
             ? `Treehouse worktree pool is full: ${poolFull}`
-            : "Treehouse worktree operation failed. T3 retains ownership evidence; inspect the pool before retrying.",
+            : destroyDiagnostic !== undefined
+              ? `Treehouse destroy failed (exit ${output.code ?? "null"}): ${destroyDiagnostic}`
+              : "Treehouse worktree operation failed. T3 retains ownership evidence; inspect the pool before retrying.",
         cause: output,
       });
     }
@@ -390,7 +404,11 @@ const make = Effect.gen(function* () {
                         cause: output,
                       });
                     }
-                    return yield* decodeCapacity(output.stdout);
+                    const decoded = yield* decodeCapacity(output.stdout);
+                    const stranded = yield* leases
+                      .countStrandedInPool(decoded.pool)
+                      .pipe(Effect.orElseSucceed(() => 0));
+                    return stranded > 0 ? { ...decoded, stranded } : decoded;
                   }),
                 ),
               ),
@@ -620,14 +638,15 @@ const make = Effect.gen(function* () {
               }),
             });
             if (typeof releasing === "string") return releasing;
-            // The release intent fences this generation while slow deletion leaves other workspaces usable.
-            // Even a nonzero exit can follow partial deletion. Only a verified repair may reopen it.
-            // No wall-clock timeout: macOS sleep advances monotonic timers during host suspend and
-            // would SIGKILL a frozen destroy mid-removal on wake, stranding the lease as interrupted.
-            yield* run({
+            // ExitDestroyRefused (5) guarantees removal never started, so unwinding lets later
+            // sweeps retry instead of stranding the slot; any other failure stays fenced for repair.
+            // No wall-clock timeout: macOS sleep advances monotonic timers and would SIGKILL destroy.
+            const destroyOutput = yield* runner.run({
               cwd: input.cwd,
               command: releasing.record.binary,
+              stdin: "",
               timeout: Duration.infinity,
+              maxOutputBytes: 1024 * 1024,
               args: [
                 "destroy",
                 releasing.record.lease.path,
@@ -643,6 +662,40 @@ const make = Effect.gen(function* () {
                 "--terminate-agent-sessions",
               ],
             });
+            if (
+              destroyOutput.code === TREEHOUSE_EXIT_DESTROY_REFUSED &&
+              !destroyOutput.stdoutTruncated &&
+              !destroyOutput.stderrTruncated
+            ) {
+              const reason =
+                firstMeaningfulLine(destroyOutput.stderr) ??
+                firstMeaningfulLine(destroyOutput.stdout) ??
+                "Treehouse refused destroy before removal started";
+              yield* leases.withLock({
+                path: input.path,
+                effect: leases.cancelCleanupReturn(releasing),
+              });
+              return reason;
+            }
+            if (
+              destroyOutput.code !== 0 ||
+              destroyOutput.stdoutTruncated ||
+              destroyOutput.stderrTruncated
+            ) {
+              const diagnostic =
+                firstMeaningfulLine(destroyOutput.stderr) ??
+                firstMeaningfulLine(destroyOutput.stdout);
+              return yield* new GitCommandError({
+                operation: "TreehouseWorktrees.run",
+                command: releasing.record.binary,
+                cwd: input.cwd,
+                detail:
+                  diagnostic !== undefined
+                    ? `Treehouse destroy failed (exit ${destroyOutput.code ?? "null"}): ${diagnostic}`
+                    : "Treehouse worktree operation failed. T3 retains ownership evidence; inspect the pool before retrying.",
+                cause: destroyOutput,
+              });
+            }
             yield* leases.withLock({
               path: input.path,
               effect: leases.markReturned(releasing),

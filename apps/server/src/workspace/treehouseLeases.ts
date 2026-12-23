@@ -125,6 +125,7 @@ export class TreehouseLeaseError extends Schema.TaggedError<TreehouseLeaseError>
 export const isTreehouseLeaseError = Schema.is(TreehouseLeaseError);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(Record));
+const decodePoolState = Schema.decodeEffect(Schema.fromJsonString(PoolState));
 const decodeLeaseId = Schema.decodeEffect(LeaseId);
 const isLeaseId = Schema.is(LeaseId);
 const metadataError = (input: { path: string; cause: unknown }) =>
@@ -273,6 +274,9 @@ export class TreehouseLeaseStore extends Context.Service<
     readonly beginCleanupReturn: (
       input: TreehouseCleanupReturnOptions,
     ) => Effect.Effect<Owned, TreehouseLeaseError>;
+    /** Reverts an unfinished cleanup release only when the allocator confirmed removal never started. */
+    readonly cancelCleanupReturn: (owned: Owned) => Effect.Effect<void, TreehouseLeaseError>;
+    readonly countStrandedInPool: (poolDir: string) => Effect.Effect<number, TreehouseLeaseError>;
     readonly repairInterruptedCleanup: <A, E, R>(input: {
       readonly path: string;
       readonly leaseId: string;
@@ -1096,6 +1100,55 @@ const make = Effect.gen(function* () {
         effect.pipe(
           Effect.mapError((cause) => metadataError({ path: input.owned.record.lease.path, cause })),
         ),
+    ),
+    cancelCleanupReturn: Effect.fn("TreehouseLeases.cancelCleanupReturn")(
+      function* (owned) {
+        const current = yield* readRecord(owned.record.lease.lease_id);
+        const release = current.record.release;
+        if (
+          current.record.returned ||
+          release === undefined ||
+          release.resuming ||
+          release.resume !== undefined ||
+          release.replacement !== undefined ||
+          (yield* leaseEnded(current))
+        )
+          return yield* new TreehouseLeaseError({
+            path: owned.record.lease.path,
+            reason: "stale-binding",
+          });
+        const { release: _dropped, ...rest } = current.record;
+        yield* writeJson({ target: current.recordPath, value: rest, durable: true });
+      },
+      (effect, owned) =>
+        effect.pipe(
+          Effect.mapError((cause) => metadataError({ path: owned.record.lease.path, cause })),
+        ),
+    ),
+    countStrandedInPool: Effect.fn("TreehouseLeases.countStrandedInPool")(
+      function* (poolDir) {
+        if (registry === null || !path.isAbsolute(poolDir) || isNetworkPath(poolDir)) return 0;
+        const canonical = yield* fs
+          .realPath(poolDir)
+          .pipe(Effect.catchIf(isAbsentPath, () => Effect.succeed(null)));
+        if (canonical === null) return 0;
+        const state = yield* fs.readFileString(path.join(canonical, "treehouse-state.json")).pipe(
+          Effect.catchIf(isAbsentPath, () => Effect.succeed(null)),
+          Effect.flatMap((raw) => (raw === null ? Effect.succeed(null) : decodePoolState(raw))),
+        );
+        if (state === null || state.version !== 4) return 0;
+        let stranded = 0;
+        for (const slot of state.worktrees) {
+          if (slot.leased !== true || !slot.lease_holder?.startsWith("t3-code:")) continue;
+          if (!isLeaseId(slot.lease_id)) continue;
+          const record = yield* readRecord(slot.lease_id).pipe(Effect.orElseSucceed(() => null));
+          if (record !== null && !record.record.returned && record.record.release !== undefined)
+            stranded++;
+        }
+        return stranded;
+      },
+      (effect, poolDir) =>
+        effect.pipe(Effect.mapError((cause) => metadataError({ path: poolDir, cause }))),
     ),
     repairInterruptedCleanup: Effect.fn("TreehouseLeases.repairInterruptedCleanup")((input) =>
       withLock({

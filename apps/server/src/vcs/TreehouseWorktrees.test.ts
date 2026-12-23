@@ -112,6 +112,56 @@ it.live(
     ),
 );
 
+it.live(
+  "reports stranded T3 cleanup leases and Treehouse quarantined counts in pool capacity",
+  () =>
+    provide(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const f = yield* fixture();
+          yield* f.driver.createWorktree({
+            cwd: f.cwd,
+            refName: f.parentSha,
+            newRefName: "stranded-branch",
+            path: null,
+          });
+          yield* f.leases.bindThread({ path: f.slot, threadId: "owner", sequence: 1 });
+          const owned = yield* f.leases.read(f.slot);
+          assert.isNotNull(owned);
+          yield* f.leases.beginCleanupReturn({
+            owned: owned!,
+            discardLocalFiles: true,
+            release: {
+              projectPath: f.cwd,
+              repository: f.path.join(f.cwd, ".git"),
+              branch: "stranded-branch",
+              headSha: f.parentSha,
+              threadIds: ["owner"],
+            },
+          });
+          const report = {
+            pool: f.path.join(f.root, "pool"),
+            max_trees: 80,
+            total: 3,
+            leased: 3,
+            unleased: 0,
+            unallocated: 77,
+            quarantined: 2,
+          };
+          yield* f.fs.writeFileString(
+            f.binary,
+            `#!${process.execPath}\nimport { readFileSync } from 'node:fs';\nreadFileSync(0);\nif (process.argv.slice(2).join(' ') !== 'capacity --json') process.exit(2);\nconsole.log(${JSON.stringify(JSON.stringify(report))});\n`,
+          );
+          const treehouse = yield* TreehouseWorktrees.TreehouseWorktrees.pipe(
+            Effect.provide(TreehouseWorktrees.layer),
+          );
+          const capacity = yield* treehouse.capacity({ cwd: f.cwd });
+          expect(capacity).toEqual({ ...report, stranded: 1 });
+        }),
+      ),
+    ),
+);
+
 const historyLayer = EventSink.layer.pipe(
   Layer.provideMerge(
     Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
@@ -736,6 +786,7 @@ describe("Treehouse worktrees", () => {
     "reacquired",
     "wrong-generation",
     "old-binary",
+    "refused-before-removal",
     "failed-command",
     "intent-sync-failure",
     "windows",
@@ -754,6 +805,8 @@ describe("Treehouse worktrees", () => {
       yield* f.fs.writeFileString(f.path.join(f.slot, ".env"), "synthetic expired private data");
       if (state === "old-binary")
         yield* f.fs.writeFileString(f.path.join(f.root, "old-destroy"), "");
+      if (state === "refused-before-removal")
+        yield* f.fs.writeFileString(f.path.join(f.root, "refuse-destroy"), "");
       if (state === "failed-command")
         yield* f.fs.writeFileString(f.path.join(f.root, "fail-destroy"), "");
       if (state === "reacquired")
@@ -830,10 +883,21 @@ describe("Treehouse worktrees", () => {
           "synthetic expired private data",
         );
         if (state === "failed-command") {
+          assert(Result.isFailure(result));
+          expect(result.failure.detail).toContain("VCS refused to remove worktree");
           assert.isTrue(Result.isFailure(yield* f.leases.read(f.slot).pipe(Effect.result)));
           assert.isFalse(
             (yield* f.leases.releasedThread({ path: f.slot, threadId: "owner" }))?.record.returned,
           );
+          return;
+        }
+        if (state === "refused-before-removal") {
+          assert(Result.isSuccess(result));
+          expect(result.success).toContain("worktree processes still running after termination");
+          assert.isUndefined((yield* f.leases.read(f.slot))?.record.release);
+          yield* f.fs.remove(f.path.join(f.root, "refuse-destroy"));
+          assert.isNull(yield* treehouse.destroyIdle(request));
+          assert.isFalse(yield* f.fs.exists(f.slot));
           return;
         }
         assert.isUndefined((yield* f.leases.read(f.slot))?.record.release);

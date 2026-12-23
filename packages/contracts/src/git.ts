@@ -115,6 +115,10 @@ export const TreehousePoolCapacity = Schema.Struct({
   leased: NonNegativeInt,
   unleased: NonNegativeInt,
   unallocated: NonNegativeInt,
+  /** Slots quarantined by Treehouse after an incomplete acquisition or recovery error. */
+  quarantined: Schema.optional(NonNegativeInt),
+  /** T3-owned leases stranded in an unfinished cleanup release awaiting operator verification. */
+  stranded: Schema.optional(NonNegativeInt),
 });
 export type TreehousePoolCapacity = typeof TreehousePoolCapacity.Type;
 

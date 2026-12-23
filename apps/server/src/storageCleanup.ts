@@ -2516,6 +2516,7 @@ const make = Effect.gen(function* () {
           if (released !== null) {
             entries.push({
               ...entry,
+              outcome: released.record.returned ? "kept" : "failed",
               leaseId: released.record.lease.lease_id,
               reason: released.record.returned
                 ? "Treehouse slot already returned; conversation and branch retained"

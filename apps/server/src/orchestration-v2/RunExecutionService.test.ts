@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { EventId } from "@t3tools/contracts";
+import { EventId } from "@t3tools/contracts/baseSchemas";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

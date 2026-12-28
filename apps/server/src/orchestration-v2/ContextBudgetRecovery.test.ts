@@ -3,14 +3,16 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { CONTEXT_HANDOFF_BUDGET_FAILURE_CODE } from "@t3tools/provider-core/server/failure";
 import * as DateTime from "effect/DateTime";
 

@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { EventId, RunAttemptId, ThreadId } from "@t3tools/contracts";
+import { EventId, RunAttemptId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";

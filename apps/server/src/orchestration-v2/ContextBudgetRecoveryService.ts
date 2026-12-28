@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import { forkParked } from "../serverActivation.ts";
 import { contextBudgetRecoveryCommand } from "./ContextBudgetRecovery.ts";

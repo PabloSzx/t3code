@@ -1,12 +1,10 @@
+import { CommandId, MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   IDLE_COMPACTION_TEXT,
-  MessageId,
-  isCompactionCommandMessage,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadProjection,
-  type RunId,
-} from "@t3tools/contracts";
+  isCompactionCommandMessage,
+} from "@t3tools/contracts/orchestrationV2";
 import { CONTEXT_HANDOFF_BUDGET_FAILURE_CODE } from "@t3tools/provider-core/server/failure";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 

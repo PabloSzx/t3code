@@ -1,13 +1,12 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ThreadId,
-  WorkspaceUnavailableError,
   type WorkspaceReservation,
-} from "@t3tools/contracts";
+  WorkspaceUnavailableError,
+} from "@t3tools/contracts/workspaceAccess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it } from "@effect/vitest";
 
 import { resumeWorkspaceForAction, runThreadWorkspaceCommand } from "./shellCommands.ts";

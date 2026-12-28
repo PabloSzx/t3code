@@ -3,20 +3,20 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as NodePath from "@effect/platform-node/NodePath";
 import {
   EDITORS,
-  ExternalLauncherError,
+  type EditorId,
   ExternalLauncherBrowserSpawnError,
   ExternalLauncherCommandNotFoundError,
   ExternalLauncherEditorSpawnError,
+  ExternalLauncherError,
   ExternalLauncherNoDesktopSessionError,
   ExternalLauncherRevealTargetMissingError,
   ExternalLauncherUnknownEditorError,
   ExternalLauncherUnsupportedEditorError,
   ExternalLauncherUnsupportedTargetError,
-  type EditorId,
   type FileManagerRevealKind,
   type LaunchEditorInput,
-  WorkspaceUnavailableError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/editor";
+import { WorkspaceUnavailableError } from "@t3tools/contracts/workspaceAccess";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -36,6 +36,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as WorkspaceAccess from "../workspace/WorkspaceAccess.ts";
 
+import { SERVICE_UNIT_ENV } from "../cloud/serviceProtocol.ts";
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
 import * as WindowsShellOpen from "./windowsShellOpen.ts";
 import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -51,7 +52,7 @@ export {
   ExternalLauncherUnknownEditorError,
   ExternalLauncherUnsupportedEditorError,
   ExternalLauncherUnsupportedTargetError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/editor";
 export type { LaunchEditorInput };
 interface EditorLaunch {
   readonly editor: EditorId;
@@ -1236,10 +1237,39 @@ const readGraphicalSessionEnv = Effect.fn("externalLauncher.readGraphicalSession
   Effect.orElseSucceed((): NodeJS.ProcessEnv => ({})),
 );
 
+// Stopping the systemd service SIGKILLs its whole cgroup, detached apps included; a scope leaves it.
+const resolveServiceScopeLaunch = Effect.fn("externalLauncher.resolveServiceScopeLaunch")(
+  function* (
+    launch: ProcessLaunch,
+  ): Effect.fn.Return<ProcessLaunch, never, FileSystem.FileSystem | Path.Path> {
+    const env = yield* HostProcess.Environment;
+    if (
+      (yield* HostProcess.Platform) !== "linux" ||
+      !env[SERVICE_UNIT_ENV]?.trim() ||
+      !env.XDG_RUNTIME_DIR ||
+      // systemd-run would hide a missing command's spawn error, which callers report or fall back on.
+      !(yield* isCommandAvailable(launch.command, { env })) ||
+      !(yield* isCommandAvailable("systemd-run", { env }))
+    ) {
+      return launch;
+    }
+    return {
+      ...launch,
+      command: "systemd-run",
+      args: ["--user", "--scope", "--quiet", "--collect", "--", launch.command, ...launch.args],
+    };
+  },
+);
+
 const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
-  launch: ProcessLaunch,
+  requestedLaunch: ProcessLaunch,
   onError: (cause: unknown) => ExternalLauncherError,
-): Effect.fn.Return<void, ExternalLauncherError, ChildProcessSpawner.ChildProcessSpawner> {
+): Effect.fn.Return<
+  void,
+  ExternalLauncherError,
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+> {
+  const launch = yield* resolveServiceScopeLaunch(requestedLaunch);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // Inherited ELECTRON_RUN_AS_NODE would make Electron apps opened by this launcher run as Node and exit.
   const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = yield* HostProcess.Environment;
@@ -1278,7 +1308,11 @@ const isSpawnNotFound = (error: ExternalLauncherError) =>
 
 const launchBrowser = Effect.fn("externalLauncher.launchBrowser")(function* (
   target: string,
-): Effect.fn.Return<void, ExternalLauncherError, ChildProcessSpawner.ChildProcessSpawner> {
+): Effect.fn.Return<
+  void,
+  ExternalLauncherError,
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+> {
   const { launch, env } = yield* resolveBrowserLaunch(target);
   const spawnBrowser = (command: string) =>
     launchProcess(
@@ -1424,7 +1458,7 @@ export const make = Effect.gen(function* () {
     }),
     launchBrowser: Effect.fnUntraced(
       function* (target) {
-        return yield* launchBrowser(target);
+        return yield* provideCommandResolutionServices(launchBrowser(target));
       },
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     ),

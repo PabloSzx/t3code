@@ -1,22 +1,25 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
 import {
-  WorktreeMcpFailure,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-  VcsListRefsInput,
-  VcsListRefsResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import {
+  WorktreeMcpFailure,
   WorktreeMcpHandoffInput,
   WorktreeMcpHandoffResult,
   WorktreeMcpStatusResult,
   WorktreeMcpReconcileBranchInput,
   WorktreeMcpReconcileBranchResult,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeMcp";
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as WorktreeMcpService from "../../WorktreeMcpService.ts";
@@ -32,7 +35,7 @@ const WorktreeToolFailure = Schema.Union([WorktreeMcpFailure, OrchestratorMcpFai
 
 const WorktreeHandoffTool = Tool.make("t3_worktree_handoff", {
   description:
-    "Change THIS thread's checkout, preserving its conversation. Create a new worktree on branch, or attach existingWorktreePath with its actual branch. Read t3_worktree_status first and pass expectedWorktreePath when replacing a checkout. Old files, edits and branches stay untouched; uncommitted edits do not move. Foreign leases and other threads' checkouts are refused. Call last: the live session ends. continuationPrompt resumes this conversation there next turn; omitted, it waits. Do not create a new conversation just to change checkout.",
+    "Change THIS thread's checkout, preserving its conversation. Create a new worktree on branch, or attach existingWorktreePath with its actual branch. Read t3_worktree_status first and pass expectedWorktreePath when replacing a checkout. Old files, edits and branches stay untouched; uncommitted edits do not move. Foreign leases and other threads' checkouts are refused. Call last: the live session ends and the next turn resumes the task there. Deleting the thread keeps the worktree. Do not create a new conversation just to change checkout.",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { TreehousePoolCapacity } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { TreehousePoolCapacity } from "@t3tools/contracts/git";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, Var, useGT } from "gt-react";
 import { cn } from "~/lib/utils";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";

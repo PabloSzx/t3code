@@ -1,5 +1,5 @@
-import type { AssetResource } from "@t3tools/contracts";
 import {
+  type AssetResource,
   AssetAttachmentNotFoundError,
   AssetSourceControlMediaUrlValidationError,
   AssetPreviewTypeValidationError,
@@ -14,13 +14,11 @@ import {
   AssetWorkspaceResolutionError,
   AssetWorkspaceRootNormalizationError,
   SOURCE_CONTROL_MEDIA_ASSET,
-  ThreadId,
   NativeAppIconReference,
-  TurnItemId,
-  EnvironmentThemeId,
-  WorkspaceOperation,
-  WorkspaceOperationContext,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/assets";
+import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentThemeId } from "@t3tools/contracts/server";
+import { WorkspaceOperation, WorkspaceOperationContext } from "@t3tools/contracts/workspaceAccess";
 import {
   hostPreviewMimeTypeFromExtension,
   isWorkspaceAudioPreviewPath,
@@ -306,7 +304,7 @@ const projectFaviconAsset = Effect.fn("AssetAccess.projectFaviconAsset")(functio
     return { kind: "file", path: filePath } satisfies ResolvedAsset;
   }
   const fileSystem = yield* FileSystem.FileSystem;
-  const bytes = yield* fileSystem.readFile(filePath).pipe(
+  const bytes = yield* WorkspacePaths.projectFileProbe(fileSystem.readFile(filePath)).pipe(
     Effect.tapError((cause) =>
       Effect.logError("Failed to read project icon image.", { filePath, cause }),
     ),
@@ -958,7 +956,9 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(
               };
         if (sourceFaviconPath && canonicalFaviconPath) {
           const digest = yield* Digest.Digest;
-          const faviconBytes = yield* fileSystem.readFile(canonicalFaviconPath).pipe(
+          const faviconBytes = yield* WorkspacePaths.projectFileProbe(
+            fileSystem.readFile(canonicalFaviconPath),
+          ).pipe(
             Effect.mapError(
               (cause) =>
                 new AssetProjectFaviconInspectionError({

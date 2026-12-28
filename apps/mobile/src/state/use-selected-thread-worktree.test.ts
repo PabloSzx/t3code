@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId, type WorkspaceAvailability } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkspaceAvailability } from "@t3tools/contracts/workspaceAccess";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { WorkspaceSource } from "./workspace-access";
 

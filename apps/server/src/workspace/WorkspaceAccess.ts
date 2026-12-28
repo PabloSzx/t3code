@@ -1,10 +1,10 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  ThreadId,
-  WorkspaceOperation,
   type ActiveWorkspace,
   type WorkspaceAvailability,
-} from "@t3tools/contracts";
-export type { ActiveWorkspace, WorkspaceAvailability } from "@t3tools/contracts";
+  WorkspaceOperation,
+} from "@t3tools/contracts/workspaceAccess";
+export type { ActiveWorkspace, WorkspaceAvailability } from "@t3tools/contracts/workspaceAccess";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

@@ -1,13 +1,16 @@
 import { createContext, use, useContext } from "react";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ThreadId, WorkspaceAvailability } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkspaceAvailability } from "@t3tools/contracts/workspaceAccess";
 import {
   rebaseWorkspaceInput,
   runAtomCommand,
   scopeWorkspaceQuery,
 } from "@t3tools/client-runtime/state/runtime";
 import { resumeWorkspaceForAction } from "@t3tools/client-runtime/state/shell";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { shellEnvironment } from "./state/shell";

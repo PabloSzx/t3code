@@ -1,14 +1,14 @@
 import { use } from "react";
 import * as Cause from "effect/Cause";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  WorkspaceUnavailableError,
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
   type WorkspaceEditorInput,
   type WorkspaceEditorResult,
-} from "@t3tools/contracts";
+  WorkspaceUnavailableError,
+} from "@t3tools/contracts/workspaceAccess";
 import { runWorkspaceEditorHandoff } from "@t3tools/client-runtime/state/shell";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { shellEnvironment } from "./state/shell";
 import { useAtomCommand } from "./state/use-atom-command";
 import { readEnvironmentScope } from "./state/session";

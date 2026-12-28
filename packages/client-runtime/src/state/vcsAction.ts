@@ -4,23 +4,29 @@ import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import {
   EnvironmentId,
   type EnvironmentId as EnvironmentIdType,
-  GitActionProgressPhase,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type GitActionProgressEvent,
+  GitActionProgressPhase,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
   GitStackedAction,
-  type ThreadId,
-  type ProjectId,
-  WS_METHODS,
+} from "@t3tools/contracts/git";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import {
   WorkspaceOperation,
   type WorkspaceOperationContext,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workspaceAccess";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as Persistence from "../platform/persistence.ts";
@@ -643,6 +649,16 @@ export function createVcsActionManager<R, E>(
         );
       }
       const stateAtom = vcsActionStateAtom(key);
+      const running = registry.get(stateAtom);
+      // A refresh must not take or clear another action's state. A newer refresh does take over
+      // from an older one, so the state stays busy until the last refresh ends.
+      if (
+        input.operation === "refresh_status" &&
+        running.isRunning &&
+        running.operation !== "refresh_status"
+      ) {
+        return action();
+      }
       const next = beginVcsActionState(input);
       registry.set(stateAtom, next);
       const result = await action();

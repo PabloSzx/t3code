@@ -1,15 +1,11 @@
 import { render, fakeTimers } from "../../../test/render";
-import {
-  AuthFilesystemWriteScope,
-  type AuthSessionState,
-  EnvironmentId,
-  ProjectWriteFileError,
-  ThreadId,
-  type WorkspaceAvailability,
-} from "@t3tools/contracts";
+import { AuthFilesystemWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectWriteFileError } from "@t3tools/contracts/project";
+import type { WorkspaceAvailability } from "@t3tools/contracts/workspaceAccess";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
-import { Cause } from "effect";
-import { AsyncResult } from "effect/reactivity";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { StrictMode, createRef, useImperativeHandle } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -28,15 +24,21 @@ const state = vi.hoisted(() => ({
 
 // Commands run as Effects; each mock resolves with its command's value.
 vi.mock(import("~/state/projects"), async () => {
-  const { promise } = await import("effect/Effect");
+  const { catch: catchEffect, fail, interrupt, tryPromise } = await import("effect/Effect");
   const { AsyncResult: Result, Atom } = await import("effect/reactivity");
   const optimistic = Atom.family((_key: string) => Atom.make(null as unknown));
   const write = (...args: Array<unknown>) =>
-    promise(async () => {
-      const result = await state.write(...args);
-      if (result instanceof Error) throw result;
-      return result;
-    });
+    tryPromise({
+      try: async () => {
+        const result = await state.write(...args);
+        if (result instanceof Error) throw result;
+        return result;
+      },
+      // oxlint-disable-next-line effecttsgo/global-error-in-effect-failure -- test mock forwards rejected Error values as typed failures
+      catch: (error): Error => (error instanceof Error ? error : new Error(String(error))),
+    }).pipe(
+      catchEffect((error) => (error.message.includes("interrupted") ? interrupt : fail(error))),
+    );
   return {
     projectEnvironment: {
       optimisticFile: (target: {
@@ -130,6 +132,9 @@ const target = {
   relativePath: "README.md",
 };
 const threadId = ThreadId.make("save-session-thread");
+
+const asksBeforeLeaving = () =>
+  !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
 
 function setup(options: { customScope?: boolean } = {}) {
   state.write.mockReset().mockResolvedValue(undefined);
@@ -357,6 +362,44 @@ describe("useFileSaveSession", () => {
       "- jam",
     ]);
     expect(h.pending).toHaveBeenLastCalledWith("README.md", false);
+  });
+
+  it("saves and asks before the page closes only while typed text is not on disk", async () => {
+    const h = setup();
+    state.write.mockReset().mockRejectedValue(new Error("permission denied"));
+    await using _screen = await render(h.ui(), { router: false });
+    using _timers = fakeTimers();
+    const saveTarget = h.editor.current!;
+    expect(asksBeforeLeaving()).toBe(false);
+
+    changeFileSaveSession(saveTarget, "read, mine", "read");
+    expect(asksBeforeLeaving()).toBe(true);
+    expect(state.write).toHaveBeenCalledOnce();
+    await vi.runAllTimersAsync();
+    expect(asksBeforeLeaving()).toBe(true);
+    await vi.runAllTimersAsync();
+
+    // Taken back to the text on disk.
+    changeFileSaveSession(saveTarget, "read", "read, mine");
+    expect(asksBeforeLeaving()).toBe(false);
+    await vi.runAllTimersAsync();
+
+    // Taken back while the save of the edit runs, which can still reach the file.
+    const save = Promise.withResolvers<unknown>();
+    state.write.mockReturnValueOnce(save.promise);
+    changeFileSaveSession(saveTarget, "read, mine", "read");
+    expect(asksBeforeLeaving()).toBe(true);
+    changeFileSaveSession(saveTarget, "read", "read, mine");
+    expect(asksBeforeLeaving()).toBe(true);
+    save.reject(new Error("permission denied"));
+    await vi.runAllTimersAsync();
+    expect(asksBeforeLeaving()).toBe(false);
+    await vi.runAllTimersAsync();
+
+    state.write.mockResolvedValue(undefined);
+    changeFileSaveSession(saveTarget, "read, mine again", "read");
+    await vi.runAllTimersAsync();
+    expect(asksBeforeLeaving()).toBe(false);
   });
 
   it("never writes over a change from outside until the person chooses", async () => {

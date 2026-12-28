@@ -1,11 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { VcsStatusResult, VcsStatusSubscriptionInput } from "@t3tools/contracts/git";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
-  type EnvironmentId,
-  type VcsStatusResult,
-  type VcsStatusSubscriptionInput,
   WorkspaceOperation,
   type WorkspaceOperationContext,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workspaceAccess";
 import { applyGitStatusStreamEvent } from "@t3tools/shared/git";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

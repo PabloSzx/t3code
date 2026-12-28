@@ -2,19 +2,19 @@ import { useState } from "react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { useMessages, msg } from "gt-react";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
-  type ThreadId,
-  type WorkspaceOperationContext,
   type ProjectListEntriesResult,
-  ProjectReadFileError,
   type ProjectReadFileResult,
-  T3_PROJECT_FILE_NAME,
-} from "@t3tools/contracts";
+  ProjectReadFileError,
+} from "@t3tools/contracts/project";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
+import type { WorkspaceOperationContext } from "@t3tools/contracts/workspaceAccess";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { MessageResolver } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -312,11 +312,18 @@ export function updateUnsavedProjectFile(
   });
 }
 
-/** Whether a draft waits until the person chooses between it and the file on disk. */
-export const isAnyFileChangedOnDisk = (): boolean =>
+/** Whether a file has typed text that is not on disk, going by the finished saves. */
+export const hasUnsavedProjectFile = (): boolean =>
   [...unsavedFileMounts.keys()].some((atom) => {
     const file = appAtomRegistry.get(atom);
-    return file?.saved === false && file.changedOnDisk;
+    if (file?.saved !== false) return false;
+    // An edit taken back leaves the text the file already holds.
+    const revision = fileContentRevision(file.data.contents);
+    const isFileText =
+      !file.changedOnDisk &&
+      !!file.replaces?.length &&
+      file.replaces.every((replaced) => replaced === revision);
+    return !isFileText;
   });
 
 export function confirmProjectFileQueryData(
@@ -436,6 +443,11 @@ export function useProjectFilePickerQuery(
     { allowEmptyQuery: true },
     resolve,
   );
+
+  // The debounce can still be returning the previous checkout under the new project's heading.
+  if (search.searchedTarget.environmentId !== environmentId || search.searchedTarget.cwd !== cwd) {
+    return { entries: [], error: null, isPending: true, matchedQuery: "" };
+  }
 
   return {
     // Kept entries answer the earlier query, so pickers must not open one while this is pending.

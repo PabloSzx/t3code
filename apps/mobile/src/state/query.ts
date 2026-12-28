@@ -1,7 +1,8 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { useScopedWorkspaceQuery } from "./workspace-access";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react-native";
 
 import type { MessageResolver } from "../i18n/messages";

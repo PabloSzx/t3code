@@ -1,13 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  NodeId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  TurnItemId,
-  type OrchestrationV2ServerCommand,
-} from "@t3tools/contracts";
+import { MessageId, NodeId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { CONTEXT_HANDOFF_BUDGET_FAILURE_CODE } from "@t3tools/provider-core/server/failure";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

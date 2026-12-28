@@ -18,7 +18,8 @@ import * as Schema from "effect/Schema";
 
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
-import { T3_PROJECT_FILE_NAME, WorkspaceOperation } from "@t3tools/contracts";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
+import { WorkspaceOperation } from "@t3tools/contracts/workspaceAccess";
 import * as WorkspaceAccess from "../workspace/WorkspaceAccess.ts";
 import * as TreehouseLeases from "../workspace/treehouseLeases.ts";
 import { isNetworkPath } from "@t3tools/shared/path";
@@ -586,9 +587,11 @@ export const make = Effect.gen(function* () {
       return null;
     }
     const source = yield* optionOnMissing(
-      fileSystem.open(sourcePath.absolutePath, { flag: "r" }).pipe(
-        Effect.flatMap((file) => file.readAlloc(ICON_SOURCE_SCAN_BYTES)),
-        Effect.scoped,
+      WorkspacePaths.projectFileProbe(
+        fileSystem.open(sourcePath.absolutePath, { flag: "r" }).pipe(
+          Effect.flatMap((file) => file.readAlloc(ICON_SOURCE_SCAN_BYTES)),
+          Effect.scoped,
+        ),
       ),
     ).pipe(
       Effect.mapError(
@@ -651,7 +654,17 @@ export const make = Effect.gen(function* () {
     }
 
     const projectFile = yield* guard({
-      effect: projectFileLoader.load(projectCwd),
+      effect: projectFileLoader.load(projectCwd).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectFaviconResolutionError({
+              operation: "read-source",
+              workspaceRoot: projectCwd,
+              absolutePath: cause.filePath,
+              cause,
+            }),
+        ),
+      ),
       cwd: projectCwd,
       targets: [projectCwd, path.join(projectCwd, T3_PROJECT_FILE_NAME)],
     });

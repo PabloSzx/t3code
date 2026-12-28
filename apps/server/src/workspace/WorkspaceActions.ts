@@ -1,12 +1,12 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { buildRemoteOpenUrl } from "@t3tools/contracts/editor";
 import {
-  buildRemoteOpenUrl,
-  WorkspaceOperation,
-  WorkspaceUnavailableError,
-  type ThreadId,
   type WorkspaceAvailability,
   type WorkspaceEditorInput,
+  WorkspaceOperation,
   type WorkspaceReservation,
-} from "@t3tools/contracts";
+  WorkspaceUnavailableError,
+} from "@t3tools/contracts/workspaceAccess";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";

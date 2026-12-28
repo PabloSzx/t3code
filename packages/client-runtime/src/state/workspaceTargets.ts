@@ -1,10 +1,10 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
-  ThreadId,
   WorkspaceAvailability,
   WorkspaceOperationContext,
-} from "@t3tools/contracts";
-import type { AsyncResult, Atom } from "effect/reactivity";
+} from "@t3tools/contracts/workspaceAccess";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 
 type QueryAtom<A, E> = Atom.Atom<AsyncResult.AsyncResult<A, E>>;
 interface QueryTarget<Input = unknown> {

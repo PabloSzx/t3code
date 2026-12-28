@@ -1,11 +1,11 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  DEFAULT_SERVER_SETTINGS,
   GitCommandError,
   TreehousePoolCapacity,
-  WorkspaceOperation,
-  type ProjectId,
   type VcsCreateWorktreeInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/git";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { WorkspaceOperation } from "@t3tools/contracts/workspaceAccess";
 import { buildTemporaryWorktreeBranchName, formatGeneratedBranchName } from "@t3tools/shared/git";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as HostProcess from "@t3tools/shared/HostProcess";

@@ -5,10 +5,11 @@ import {
   type AtomQueryOptions,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import { WorkspaceUnavailableError } from "@t3tools/contracts/workspaceAccess";
 import * as Cause from "effect/Cause";
-import { WorkspaceUnavailableError } from "@t3tools/contracts";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { useWorkspaceAvailability, useWorkspaceSource } from "./workspace-access";
-import { AsyncResult, type Atom } from "effect/reactivity";
 import { useContext } from "react";
 
 export function useAtomQueryRunner<T, A, E>(

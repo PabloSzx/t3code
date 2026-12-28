@@ -6,7 +6,8 @@ import {
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import { useContext } from "react";
-import { WS_METHODS, type WorkspaceUnavailableError } from "@t3tools/contracts";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { WorkspaceUnavailableError } from "@t3tools/contracts/workspaceAccess";
 import { runThreadWorkspaceCommand } from "@t3tools/client-runtime/state/shell";
 import { WorkspaceContext, useWorkspaceAvailability } from "../workspaceContext";
 import { shellEnvironment } from "./shell";

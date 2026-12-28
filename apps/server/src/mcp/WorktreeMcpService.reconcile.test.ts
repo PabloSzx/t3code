@@ -1,21 +1,21 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ServerConfig from "../config.ts";
 import * as StorageCleanup from "../storageCleanup.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -249,6 +249,7 @@ const retirementCleanup = Effect.fn("test.retirementCleanup")(function* () {
             getShellSnapshot: orchestrator.getShellSnapshot,
           }),
           ThreadCommandExecutor.layer,
+          IdAllocator.layer,
           Layer.mock(PendingSettleScripts.PendingSettleScripts)({
             has: () => false,
             isQueued: () => false,

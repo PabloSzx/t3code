@@ -5,14 +5,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
-import {
-  ProjectId,
-  ProviderInstanceId,
-  ServerSettingsPatch,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import * as TestClock from "effect/testing/TestClock";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as EventSink from "./orchestration-v2/EventSink.ts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
 import * as ProcessRunner from "./processRunner.ts";
@@ -38,6 +37,8 @@ import * as TaskFolders from "./workspace/TaskFolders.ts";
 // Ports these fixtures never reach: no checkout belongs to a task folder or awaits a settle script.
 const idleCleanupPorts = Layer.mergeAll(
   ThreadCommandExecutor.layer,
+  IdAllocator.layer,
+  Layer.mock(EventSink.EventSinkV2)({}),
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
   Layer.mock(PendingSettleScripts.PendingSettleScripts)({
     has: () => false,

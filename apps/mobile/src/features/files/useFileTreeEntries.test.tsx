@@ -1,15 +1,17 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ThreadId,
-  type WorkspaceAvailability,
-  type WorkspaceOperationContext,
   ProjectListEntriesError,
   type ProjectEntry,
   type ProjectListEntriesResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/project";
+import type {
+  WorkspaceAvailability,
+  WorkspaceOperationContext,
+} from "@t3tools/contracts/workspaceAccess";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";

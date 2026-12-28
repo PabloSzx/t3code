@@ -1,4 +1,8 @@
-import { CommandId, WorkspaceOperation, type WorkspaceOperationContext } from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import {
+  WorkspaceOperation,
+  type WorkspaceOperationContext,
+} from "@t3tools/contracts/workspaceAccess";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as DateTime from "effect/DateTime";

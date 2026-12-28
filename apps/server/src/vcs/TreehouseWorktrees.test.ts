@@ -7,15 +7,15 @@ import {
   CheckpointScopeId,
   ContextTransferId,
   EventId,
-  NodeId,
   MessageId,
+  NodeId,
   ProjectId,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
-  type OrchestrationV2AppThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -2173,6 +2173,8 @@ process.exit(1);
                           restored.push(input.cwd);
                           return true;
                         }),
+                      saveIndex: () => Effect.succeed(Effect.void),
+                      prepareRestore: () => Effect.undefined,
                       deleteCheckpointRefs: () => Effect.void,
                     }),
                   ),

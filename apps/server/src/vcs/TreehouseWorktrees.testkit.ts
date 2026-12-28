@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as TreehouseWorktrees from "./TreehouseWorktrees.ts";
 import { assert } from "@effect/vitest";
 import * as Effect from "effect/Effect";

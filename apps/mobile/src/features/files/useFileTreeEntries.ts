@@ -1,16 +1,14 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomMount, useAtomSubscribe } from "@effect/atom-react";
 import { executeAtomQuery, scopeWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
-import {
-  WorkspaceUnavailableError,
-  ProjectListEntriesError,
-  type EnvironmentId,
-  type ProjectEntry,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProjectListEntriesError, type ProjectEntry } from "@t3tools/contracts/project";
+import { WorkspaceUnavailableError } from "@t3tools/contracts/workspaceAccess";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useMessages, msg } from "gt-react-native";
 
 import { environmentCatalog } from "../../connection/catalog";

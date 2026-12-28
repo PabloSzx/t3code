@@ -1,7 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
 import { registerWorkspaceQuery } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId, ThreadId, type WorkspaceAvailability } from "@t3tools/contracts";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkspaceAvailability } from "@t3tools/contracts/workspaceAccess";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../test/render";

@@ -1,4 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Exercises the shipped extension against official Pi and isolated native session files.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -7,7 +9,7 @@ import * as NodeVM from "node:vm";
 import { assert, it } from "@effect/vitest";
 import { MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Pi from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from "@earendil-works/pi-ai";
 import { registerFauxProvider, streamSimple } from "@earendil-works/pi-ai/compat";
 import { PI_T3_MCP_EXTENSION_SOURCE } from "./mcpExtensionSource.ts";
 import {
@@ -26,8 +28,10 @@ async function createNativeHarness({
   directory,
   sessionFile,
   readSkillFile,
+  delegated = false,
 }: {
   directory: string;
+  delegated?: boolean;
   sessionFile?: string;
   readSkillFile?: () => Promise<string>;
 }) {
@@ -62,7 +66,8 @@ async function createNativeHarness({
     .replace("export default async function", "async function");
   const bridge: Pi.ExtensionFactory = async (pi) => {
     await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
-      process: { env: {}, argv: [] },
+      process: { env: { T3_PI_DELEGATED: delegated ? "1" : "0" }, argv: [] },
+      NodeCrypto,
       NodeFSP: {
         ...NodeFSP,
         readFile: (path: string, encoding: "utf8") =>
@@ -124,7 +129,7 @@ async function createNativeHarness({
     sessionManager,
     settingsManager,
     resourceLoader,
-    noTools: "all",
+    ...(delegated ? { tools: ["bash", "write"] } : { noTools: "all" as const }),
   });
   await session.bindExtensions({});
   let nextRequestId = 0;
@@ -148,6 +153,72 @@ async function createNativeHarness({
   };
   return { session, sessionManager, faux, inputs, request };
 }
+
+it("warns a looping Pi delegate, blocks redundant reads, and stops only persistent repetition", async () => {
+  const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-pi-reads-"));
+  const { session, faux } = await createNativeHarness({ directory, delegated: true });
+  try {
+    const git = (...args: string[]) =>
+      NodeChildProcess.execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+    git("init", "--quiet", "--template=");
+    await NodeFSP.writeFile(NodePath.join(directory, "source.txt"), "first\nsecond\n");
+    git("add", "source.txt");
+    const tree = git("write-tree");
+    const read = (line: number) =>
+      fauxAssistantMessage(
+        fauxToolCall("bash", { command: `git show ${tree}:source.txt | sed -n '${line}p'` }),
+        {
+          stopReason: "toolUse",
+        },
+      );
+    const settled: boolean[] = [];
+    session.subscribe((event) => {
+      if (event.type === "agent_settled") settled.push(event.aborted);
+    });
+    const contexts: TranscriptContext[] = [];
+    faux.setResponses(
+      Array.from({ length: 20 }, () => (context: TranscriptContext) => {
+        contexts.push(context);
+        return read(1);
+      }),
+    );
+    await session.prompt("Inspect the first line");
+    const results = session.messages.filter((message) => message.role === "toolResult");
+    assert.match(JSON.stringify(results[0]?.content), /first/);
+    const blocked = results.findIndex((result) => result.isError);
+    const warning = contexts.findIndex(({ messages }) => {
+      const last = messages.at(-1);
+      return last?.role === "user" && /repeated/i.test(JSON.stringify(last.content));
+    });
+    assert.isAtLeast(warning, 10);
+    assert.isAtLeast(blocked - warning, 3, "allow recovery before refusing reads");
+    assert.isAtLeast(results.length - blocked, 3);
+    assert.deepEqual(settled, [true]);
+
+    const output = NodePath.join(directory, "report.md");
+    faux.setResponses([
+      ...Array.from({ length: blocked + 1 }, () => read(1)),
+      read(2),
+      read(1),
+      fauxAssistantMessage(fauxToolCall("write", { path: output, content: "Done" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("Finished"),
+    ]);
+    const next = session.messages.length;
+    await session.prompt("Finish the report");
+    assert.deepEqual(settled, [true, false]);
+    const resumed = session.messages.slice(next).filter((message) => message.role === "toolResult");
+    assert.isFalse(resumed[0]?.isError);
+    assert.isTrue(resumed[blocked]?.isError);
+    assert.isTrue(resumed.slice(blocked + 1).every((result) => !result.isError));
+    assert.equal(await NodeFSP.readFile(output, "utf8"), "Done");
+  } finally {
+    session.dispose();
+    faux.unregister();
+    await NodeFSP.rm(directory, { recursive: true, force: true });
+  }
+});
 
 it("recovers queued IDs before continuation and never duplicates recorded identical questions", async () => {
   const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-pi-delivery-"));

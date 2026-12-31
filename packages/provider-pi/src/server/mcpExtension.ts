@@ -6,6 +6,7 @@ import {
   type CompactionResult,
   type ExtensionAPI,
   type ExtensionContext,
+  type ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -65,6 +66,129 @@ function runtimeMode(): RuntimeMode {
     value === "full-access"
     ? value
     : "full-access";
+}
+
+// Only recognize pinned blobs and simple line filters. Never infer that arbitrary shell text is read-only.
+function pinnedBlobRead(command: string) {
+  const parts = command.split(/&&|\n/).map((part) => part.trim());
+  return parts.every((part, index) => {
+    if (index > 0 && part === 'echo "---"') return true;
+    const [show, ...filters] = part.split("|").map((pipe) => pipe.trim());
+    return (
+      /^git show (?:[\da-f]{40}|[\da-f]{64}):[\w./@+-]+$/.test(show ?? "") &&
+      filters.every(
+        (filter) =>
+          filter === "nl -ba" || /^sed -n '\d+(?:,\d+)?p(?:;\d+(?:,\d+)?p)*'$/.test(filter),
+      )
+    );
+  });
+}
+
+function guardRepeatedReads(pi: ExtensionAPI) {
+  const history: { input: string; output: string }[] = [];
+  const warned = new Set<string>();
+  let singleCall: string | undefined;
+  let pending: { input: string; blocked: boolean } | undefined;
+  let repeats = 0;
+  let graceReads = 0;
+  let blockedAttempts = 0;
+  const reset = () => {
+    history.length = 0;
+    warned.clear();
+    singleCall = undefined;
+    pending = undefined;
+    repeats = 0;
+    graceReads = 0;
+    blockedAttempts = 0;
+  };
+  pi.on("agent_settled", reset);
+  pi.on("session_compact", reset);
+  pi.on("message_end", ({ message }) => {
+    if (message.role === "user" || message.role === "custom") return reset();
+    if (message.role !== "assistant") return;
+    // Ignore whole batches, even if one sibling would otherwise be blocked.
+    const calls = message.content.filter((part) => part.type === "toolCall");
+    if (
+      calls.length !== 1 ||
+      message.content.some((part) => part.type === "text" && part.text.trim())
+    )
+      return reset();
+    singleCall = calls[0]!.id;
+  });
+  pi.on("turn_end", (event, ctx) => {
+    const [result] = event.toolResults;
+    if (
+      !pending ||
+      !result ||
+      result.toolCallId !== singleCall ||
+      event.toolResults.length !== 1 ||
+      ctx.hasPendingMessages()
+    )
+      return reset();
+    const { input, blocked } = pending;
+    pending = undefined;
+    if (blocked) {
+      if (++blockedAttempts >= 3) {
+        ctx.ui.setStatus(piMcpConfig.READ_LOOP_STATUS, "stopped");
+        ctx.abort();
+      }
+      return;
+    }
+    if (
+      result.isError ||
+      !result.content.length ||
+      result.content.some((part) => part.type !== "text" || !part.text.trim())
+    )
+      return reset();
+    const output = NodeCrypto.createHash("sha256")
+      .update(JSON.stringify(result.content))
+      .digest("hex");
+    const previous = history.findLast((read) => read.input === input);
+    if (previous && previous.output !== output) return reset();
+    if (warned.size) {
+      graceReads++;
+      return;
+    }
+    repeats = previous ? repeats + 1 : 0;
+    history.push({ input, output });
+    if (history.length > 50) history.shift();
+    const recent = history.slice(-24);
+    if (history.length >= 10 && history.slice(-10).every((read) => read.input === input)) {
+      warned.add(input);
+    } else if (repeats >= 24 && new Set(recent.map((read) => read.input)).size <= 6) {
+      for (const read of recent) warned.add(read.input);
+    } else return;
+    return {
+      entries: [
+        ...event.entries,
+        {
+          type: "custom_message",
+          customType: piMcpConfig.READ_LOOP_STATUS,
+          display: false,
+          content:
+            "Repeated reads returned the same evidence. Use what you have to finish the requested output and state any gaps, or investigate new evidence. Continuing the same reads will block them and can stop this task.",
+        },
+      ],
+    };
+  });
+  return ({ toolName, input, toolCallId }: ToolCallEvent) => {
+    if (
+      toolName !== "bash" ||
+      toolCallId !== singleCall ||
+      !deliveryRecord(input) ||
+      typeof input.command !== "string" ||
+      !pinnedBlobRead(input.command)
+    )
+      return false;
+    const key = NodeCrypto.createHash("sha256").update(input.command).digest("hex");
+    if (warned.size && !warned.has(key)) {
+      reset();
+      return false;
+    }
+    // Allow three more successful reads after warning before refusing three attempts.
+    pending = { input: key, blocked: graceReads >= 3 };
+    return pending.blocked;
+  };
 }
 
 function isInside(root: string, target: string): boolean {
@@ -807,7 +931,21 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       );
   };
 
+  const repeatedRead = env(piMcpConfig.DELEGATED_ENV) === "1" ? guardRepeatedReads(pi) : undefined;
   pi.on("tool_call", async (event, ctx) => {
+    if (
+      repeatedRead &&
+      !event.parentToolCallId &&
+      !ctx.hasPendingMessages() &&
+      isBuiltinTool(event.toolName) &&
+      repeatedRead(event)
+    ) {
+      return {
+        block: true,
+        reason:
+          "This read already returned the same result. Finish with the available evidence or investigate something new.",
+      };
+    }
     const mode = runtimeMode();
     if (mode === "full-access") return;
     const { toolName, input } = event;

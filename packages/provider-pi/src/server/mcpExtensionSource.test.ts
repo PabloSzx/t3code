@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pi extensions run outside Effect; these tests exercise their native filesystem boundary.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -49,8 +50,9 @@ async function loadHooks(
   toolPolicy?: {
     mode: string;
     cwd: string;
+    delegated?: boolean;
     tools: ReadonlyArray<{ name: string; sourceInfo?: { source: string; path: string } }>;
-    fs: {
+    fs?: {
       realpath: (path: string) => Promise<string>;
       lstat: (path: string) => Promise<object>;
       stat: (path: string) => Promise<{
@@ -64,12 +66,16 @@ async function loadHooks(
   const handlers = new Map<string, unknown>();
   await mcpExtensionScript.runInNewContext({
     process: {
-      env: toolPolicy ? { T3_PI_RUNTIME_MODE: toolPolicy.mode } : {},
+      env: {
+        T3_PI_RUNTIME_MODE: toolPolicy?.mode,
+        T3_PI_DELEGATED: toolPolicy?.delegated ? "1" : "0",
+      },
       argv,
       platform: NodePath.sep === "\\" ? "win32" : "posix",
       cwd: () => toolPolicy?.cwd,
     },
     Buffer,
+    NodeCrypto,
     NodeFSP: toolPolicy?.fs ?? NodeFSP,
     NodePath,
     stripFrontmatter: (content: string) => content,
@@ -493,6 +499,109 @@ describe("Pi MCP tool schemas", () => {
       name: "preview_snapshot",
       arguments: { depth: 2 },
     });
+  });
+});
+
+describe("Pi repeated reads", () => {
+  const read = (file: string) => `git show ${"a".repeat(40)}:${file} | nl -ba | sed -n '10,25p'`;
+  async function harness({ delegated = true } = {}) {
+    const hooks = await loadHooks([], [], {
+      mode: "full-access",
+      cwd: "/workspace",
+      delegated,
+      tools: ["bash", "read"].map((name) => ({
+        name,
+        sourceInfo: { source: "builtin", path: `builtin:${name}` },
+      })),
+    });
+    type Hook = (event: unknown, ctx: unknown) => unknown;
+    const messageEnd = hooks.get("message_end") as Hook | undefined;
+    const call = hooks.get("tool_call") as Hook;
+    const end = hooks.get("turn_end") as Hook | undefined;
+    let id = 0;
+    return async (
+      commands: string[],
+      { text = "unchanged", pending = false, progress = "", error = false } = {},
+    ) => {
+      const ctx = { hasPendingMessages: () => pending, abort: assert.fail };
+      const calls = commands.map((command) => ({
+        type: "toolCall",
+        id: String(++id),
+        name: command ? "bash" : "read",
+        arguments: command ? { command } : { path: "log.txt" },
+      }));
+      await messageEnd?.(
+        { message: { role: "assistant", content: [...calls, { type: "text", text: progress }] } },
+        ctx,
+      );
+      const toolResults = [];
+      let blocked = false;
+      for (const tool of calls) {
+        const decision = await call(
+          { toolName: tool.name, input: tool.arguments, toolCallId: tool.id },
+          ctx,
+        );
+        if (decision) {
+          assert.deepInclude(decision, { block: true });
+          blocked = true;
+        }
+        toolResults.push({
+          toolCallId: tool.id,
+          isError: error || !!decision,
+          content: [{ type: "text", text }],
+        });
+      }
+      const warning = await end?.({ entries: [], toolResults }, ctx);
+      return blocked ? "blocked" : warning ? "warned" : "allowed";
+    };
+  }
+
+  it("recognizes a sustained cycle but lets new evidence break it", async () => {
+    const run = await harness();
+    const commands = [read("a"), `${read("b")} && echo "---" && ${read("c")}`, read("d")];
+    const outcomes = [];
+    for (let i = 0; i < 40; i++) {
+      outcomes.push(await run([commands[i % commands.length]!]));
+      if (outcomes.at(-1) === "blocked") break;
+    }
+    assert.isAtLeast(outcomes.indexOf("warned"), 24);
+    assert.equal(outcomes.at(-1), "blocked");
+    assert.equal(await run([read("new")]), "allowed");
+    assert.equal(await run([read("a")]), "allowed");
+  });
+
+  it("ignores foreground reads, mutable files, polling, mixed commands and changing results", async () => {
+    const foreground = await harness({ delegated: false });
+    const run = await harness();
+    for (const command of ["", "git show HEAD:src", "git status", `${read("a")} && touch output`]) {
+      for (let i = 0; i < 32; i++) assert.equal(await run([command]), "allowed");
+    }
+    for (let i = 0; i < 32; i++) {
+      assert.equal(await foreground([read("a")]), "allowed");
+      assert.equal(await run([read("a")], { text: String(i) }), "allowed");
+    }
+  });
+
+  it("abandons a warning on changed output, errors, queued input, progress or a parallel batch", async () => {
+    for (const options of [
+      { text: "changed" },
+      { error: true },
+      { pending: true },
+      { progress: "Part one done." },
+      { batch: true },
+    ]) {
+      const run = await harness();
+      const command = read("a");
+      for (let i = 0; i < 12; i++) await run([command]);
+      if (options.batch) {
+        await run([command]);
+        assert.equal(await run([command, read("b")]), "allowed");
+      } else {
+        assert.equal(await run([command], options), "allowed");
+      }
+      assert.equal(await run([command]), "allowed");
+      assert.equal(await run([command]), "allowed");
+    }
   });
 });
 

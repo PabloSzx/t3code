@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Exercises the shipped extension against official Pi and isolated native session files.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
@@ -128,7 +129,7 @@ async function createNativeHarness({
     sessionManager,
     settingsManager,
     resourceLoader,
-    ...(delegated ? { tools: ["read", "write"] } : { noTools: "all" as const }),
+    ...(delegated ? { tools: ["bash", "write"] } : { noTools: "all" as const }),
   });
   await session.bindExtensions({});
   let nextRequestId = 0;
@@ -157,12 +158,19 @@ it("warns a looping Pi delegate, blocks redundant reads, and stops only persiste
   const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-pi-reads-"));
   const { session, faux } = await createNativeHarness({ directory, delegated: true });
   try {
-    const path = NodePath.join(directory, "source.txt");
-    await NodeFSP.writeFile(path, "first\nsecond\nthird\n");
-    const read = (offset: number) =>
-      fauxAssistantMessage(fauxToolCall("read", { path, offset, limit: 1 }), {
-        stopReason: "toolUse",
-      });
+    const git = (...args: string[]) =>
+      NodeChildProcess.execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+    git("init", "--quiet", "--template=");
+    await NodeFSP.writeFile(NodePath.join(directory, "source.txt"), "first\nsecond\n");
+    git("add", "source.txt");
+    const tree = git("write-tree");
+    const read = (line: number) =>
+      fauxAssistantMessage(
+        fauxToolCall("bash", { command: `git show ${tree}:source.txt | sed -n '${line}p'` }),
+        {
+          stopReason: "toolUse",
+        },
+      );
     const settled: boolean[] = [];
     session.subscribe((event) => {
       if (event.type === "agent_settled") settled.push(event.aborted);
@@ -176,12 +184,15 @@ it("warns a looping Pi delegate, blocks redundant reads, and stops only persiste
     );
     await session.prompt("Inspect the first line");
     const results = session.messages.filter((message) => message.role === "toolResult");
-    assert.isFalse(results[0]?.isError);
+    assert.match(JSON.stringify(results[0]?.content), /first/);
     const blocked = results.findIndex((result) => result.isError);
-    assert.isAbove(blocked, 2);
-    const warning = contexts[blocked]?.messages.at(-1);
-    assert.equal(warning?.role, "user");
-    assert.match(JSON.stringify(warning?.content), /repeated/i);
+    const warning = contexts.findIndex(({ messages }) => {
+      const last = messages.at(-1);
+      return last?.role === "user" && /repeated/i.test(JSON.stringify(last.content));
+    });
+    assert.isAtLeast(warning, 10);
+    assert.isAtLeast(blocked - warning, 3, "allow recovery before refusing reads");
+    assert.isAtLeast(results.length - blocked, 3);
     assert.deepEqual(settled, [true]);
 
     const output = NodePath.join(directory, "report.md");

@@ -502,50 +502,107 @@ describe("Pi MCP tool schemas", () => {
   });
 });
 
-it("breaks rotating pinned Git reads without blocking new evidence or mixed shell commands", async () => {
-  const hooks = await loadHooks([], [], {
-    mode: "full-access",
-    cwd: "/workspace",
-    delegated: true,
-    tools: [{ name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } }],
-  });
-  type Hook = (event: unknown, ctx: unknown) => unknown;
-  const call = hooks.get("tool_call") as Hook;
-  const end = hooks.get("turn_end") as Hook;
-  const ctx = { hasPendingMessages: () => false, abort: assert.fail };
+describe("Pi repeated reads", () => {
   const read = (file: string) => `git show ${"a".repeat(40)}:${file} | nl -ba | sed -n '10,25p'`;
-  const commands = [read("a"), `${read("b")} && echo "---" && ${read("c")}`, read("d")];
-  let blocked = false;
-  for (let i = 0; i < 60; i++) {
-    const toolCallId = `call-${i}`;
-    const command = commands[i % commands.length]!;
-    const decision = await call({ toolName: "bash", input: { command }, toolCallId }, ctx);
-    if (decision !== undefined) {
-      assert.isAtLeast(i, 30, "changing results are progress");
-      assert.deepInclude(decision, { block: true });
-      blocked = true;
-      break;
+  async function harness({ delegated = true } = {}) {
+    const hooks = await loadHooks([], [], {
+      mode: "full-access",
+      cwd: "/workspace",
+      delegated,
+      tools: ["bash", "read"].map((name) => ({
+        name,
+        sourceInfo: { source: "builtin", path: `builtin:${name}` },
+      })),
+    });
+    type Hook = (event: unknown, ctx: unknown) => unknown;
+    const messageEnd = hooks.get("message_end") as Hook | undefined;
+    const call = hooks.get("tool_call") as Hook;
+    const end = hooks.get("turn_end") as Hook | undefined;
+    let id = 0;
+    return async (
+      commands: string[],
+      { text = "unchanged", pending = false, progress = "", error = false } = {},
+    ) => {
+      const ctx = { hasPendingMessages: () => pending, abort: assert.fail };
+      const calls = commands.map((command) => ({
+        type: "toolCall",
+        id: String(++id),
+        name: command ? "bash" : "read",
+        arguments: command ? { command } : { path: "log.txt" },
+      }));
+      await messageEnd?.(
+        { message: { role: "assistant", content: [...calls, { type: "text", text: progress }] } },
+        ctx,
+      );
+      const toolResults = [];
+      let blocked = false;
+      for (const tool of calls) {
+        const decision = await call(
+          { toolName: tool.name, input: tool.arguments, toolCallId: tool.id },
+          ctx,
+        );
+        if (decision) {
+          assert.deepInclude(decision, { block: true });
+          blocked = true;
+        }
+        toolResults.push({
+          toolCallId: tool.id,
+          isError: error || !!decision,
+          content: [{ type: "text", text }],
+        });
+      }
+      const warning = await end?.({ entries: [], toolResults }, ctx);
+      return blocked ? "blocked" : warning ? "warned" : "allowed";
+    };
+  }
+
+  it("recognizes a sustained cycle but lets new evidence break it", async () => {
+    const run = await harness();
+    const commands = [read("a"), `${read("b")} && echo "---" && ${read("c")}`, read("d")];
+    const outcomes = [];
+    for (let i = 0; i < 40; i++) {
+      outcomes.push(await run([commands[i % commands.length]!]));
+      if (outcomes.at(-1) === "blocked") break;
     }
-    await end(
-      {
-        entries: [],
-        toolResults: [
-          {
-            toolCallId,
-            isError: false,
-            content: [{ type: "text", text: String(Math.min(i, 30)) }],
-          },
-        ],
-      },
-      ctx,
-    );
-  }
-  assert.isTrue(blocked);
-  for (const command of [read("new"), `${read("a")} && touch output`]) {
-    assert.isUndefined(
-      await call({ toolName: "bash", toolCallId: command, input: { command } }, ctx),
-    );
-  }
+    assert.isAtLeast(outcomes.indexOf("warned"), 24);
+    assert.equal(outcomes.at(-1), "blocked");
+    assert.equal(await run([read("new")]), "allowed");
+    assert.equal(await run([read("a")]), "allowed");
+  });
+
+  it("ignores foreground reads, mutable files, polling, mixed commands and changing results", async () => {
+    const foreground = await harness({ delegated: false });
+    const run = await harness();
+    for (const command of ["", "git show HEAD:src", "git status", `${read("a")} && touch output`]) {
+      for (let i = 0; i < 32; i++) assert.equal(await run([command]), "allowed");
+    }
+    for (let i = 0; i < 32; i++) {
+      assert.equal(await foreground([read("a")]), "allowed");
+      assert.equal(await run([read("a")], { text: String(i) }), "allowed");
+    }
+  });
+
+  it("abandons a warning on changed output, errors, queued input, progress or a parallel batch", async () => {
+    for (const options of [
+      { text: "changed" },
+      { error: true },
+      { pending: true },
+      { progress: "Part one done." },
+      { batch: true },
+    ]) {
+      const run = await harness();
+      const command = read("a");
+      for (let i = 0; i < 12; i++) await run([command]);
+      if (options.batch) {
+        await run([command]);
+        assert.equal(await run([command, read("b")]), "allowed");
+      } else {
+        assert.equal(await run([command], options), "allowed");
+      }
+      assert.equal(await run([command]), "allowed");
+      assert.equal(await run([command]), "allowed");
+    }
+  });
 });
 
 describe("Pi tool discovery permissions", () => {

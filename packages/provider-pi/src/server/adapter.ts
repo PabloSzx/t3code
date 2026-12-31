@@ -106,6 +106,8 @@ import {
   PI_T3_COMPACTION_EXTENSION_SOURCE,
   PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE,
   T3_PI_CACHE_SESSION_ID_ENV,
+  T3_PI_DELEGATED_ENV,
+  PI_T3_READ_LOOP_STATUS,
   PI_T3_COMPACTION_POINT_COMMAND,
   PI_T3_COMPACTION_POINT_STATUS,
   PI_T3_INLINE_CONTEXT_COMMAND,
@@ -508,6 +510,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
+      const delegated = IdAllocator.isDelegatedTaskThread(input.threadId);
       const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
       const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
@@ -566,6 +569,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               ...options.environment,
               ...ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy),
               T3CODE_THREAD_ID: input.threadId,
+              [T3_PI_DELEGATED_ENV]: delegated ? "1" : "0",
             },
             mcpSession,
             extensionPath,
@@ -2504,8 +2508,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             ? turn.stopTreeRefs
             : yield* captureTurnTreeRefs(stopRequested ? 2_000 : PI_REQUEST_TIMEOUT_MS);
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
-        const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
-        const status = interrupted ? "interrupted" : failure !== null ? "failed" : "completed";
+        // Pi reports extension aborts as interrupted too. Keep the cause for the parent unless the user stopped the run.
+        const stoppedByGuard = !turn.interrupted && turn.failure?.code === PI_T3_READ_LOOP_STATUS;
+        const failure =
+          interrupted && !stoppedByGuard ? null : (turn.rejectedPromptFailure ?? turn.failure);
+        const status = failure !== null ? "failed" : interrupted ? "interrupted" : "completed";
         yield* emit({
           type: "provider_turn.updated",
           driver: PI_PROVIDER,
@@ -2684,6 +2691,19 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         }
         // A native wake may wait for a turn owner; status belongs to the live session immediately.
         if (event["type"] === "extension_ui_request" && event["method"] === "setStatus") {
+          if (delegated && recordString(event, "statusKey") === PI_T3_READ_LOOP_STATUS) {
+            const turn = threadState?.activeTurn;
+            if (turn && recordString(event, "statusText") === "stopped") {
+              turn.failure ??= makeProviderFailure({
+                class: "provider_error",
+                code: PI_T3_READ_LOOP_STATUS,
+                message:
+                  "Pi stopped this task after repeated reads continued despite a warning and temporary blocks. Treat the work as incomplete.",
+                retryable: false,
+              });
+            }
+            return;
+          }
           if (recordString(event, "statusKey") === PI_T3_COMPACTION_POINT_STATUS) {
             const point = Option.getOrUndefined(
               decodePiJson(recordString(event, "statusText") ?? ""),

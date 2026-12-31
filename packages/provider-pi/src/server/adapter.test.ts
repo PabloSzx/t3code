@@ -166,6 +166,7 @@ const afterEvents = (harness: AdapterHarness.AdapterHarness): EventPred => {
 };
 
 interface OpenPiOptions {
+  readonly threadId?: ThreadId;
   readonly fake?: FakePi;
   readonly forkFake?: FakePi;
   readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
@@ -192,7 +193,7 @@ const openPiSession = Effect.fn("PiTest.openSession")(function* (options: OpenPi
       : { continuationRequests: { offer: (req) => Queue.offer(offers, req).pipe(Effect.asVoid) } }),
   });
   const harness = yield* AdapterHarness.open(adapter, {
-    threadId: THREAD_ID,
+    threadId: options.threadId ?? THREAD_ID,
     providerSessionId: SESSION_ID,
     modelSelection: options.modelSelection ?? sel(options.model ?? "default"),
     runtimePolicy: { ...BASE_POLICY, ...options.runtimePolicy },
@@ -766,6 +767,7 @@ describe("PiAdapter", () => {
         T3_MCP_URL: "http://127.0.0.1:43123/mcp",
         T3_MCP_BEARER_TOKEN: "secret-pi-token",
         T3_PI_RUNTIME_MODE: "full-access",
+        T3_PI_DELEGATED: "0",
         T3CODE_THREAD_ID: THREAD_ID,
       });
     }),
@@ -2865,6 +2867,23 @@ describe("PiAdapter", () => {
           { status: "failed", failure: error },
         );
       }),
+  );
+
+  piTest(
+    "reports a delegate's read-loop abort as a non-retryable failure without poisoning follow-ups",
+    Effect.gen(function* () {
+      const { fake, thread } = yield* openPi({
+        threadId: ThreadId.make("thread:delegated-task:review"),
+      });
+      assert.equal(fake.lastSpawn().env.T3_PI_DELEGATED, "1");
+      const turn = yield* beginTurn(thread, fake);
+      yield* fake.emitAll(pi.status("t3-read-loop", "stopped"), pi.agentEnd(), pi.settled(true));
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      assert.isFalse(terminal.failure?.retryable);
+      assert.match(terminal.failure?.message ?? "", /repeated reads/i);
+      assert.equal((yield* finishTurn(thread, fake)).status, "completed");
+    }),
   );
 
   piTest(

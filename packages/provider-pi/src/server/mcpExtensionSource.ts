@@ -21,6 +21,8 @@ export const T3_MCP_BROWSER_TOOLS_ENV = "T3_MCP_BROWSER_TOOLS";
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
+export const T3_PI_DELEGATED_ENV = "T3_PI_DELEGATED";
+export const PI_T3_READ_LOOP_STATUS = "t3-read-loop";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
 // Tells the extension how much of the next prompt is handed-off history: "<history length> <prompt length>".
@@ -110,6 +112,8 @@ export const piMcpConfig = {
   URL_ENV: T3_MCP_URL_ENV,
   TOKEN_ENV: T3_MCP_BEARER_ENV,
   RUNTIME_MODE_ENV: T3_PI_RUNTIME_MODE_ENV,
+  DELEGATED_ENV: T3_PI_DELEGATED_ENV,
+  READ_LOOP_STATUS: PI_T3_READ_LOOP_STATUS,
   EXTENSION_PATH_ENV: T3_PI_MCP_EXTENSION_PATH_ENV,
   BROWSER_TOOLS_ENV: T3_MCP_BROWSER_TOOLS_ENV,
   BROWSER_INSTRUCTIONS: T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),

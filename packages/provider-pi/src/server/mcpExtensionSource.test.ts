@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pi extensions run outside Effect; these tests exercise their native filesystem boundary.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -49,8 +50,9 @@ async function loadHooks(
   toolPolicy?: {
     mode: string;
     cwd: string;
+    delegated?: boolean;
     tools: ReadonlyArray<{ name: string; sourceInfo?: { source: string; path: string } }>;
-    fs: {
+    fs?: {
       realpath: (path: string) => Promise<string>;
       lstat: (path: string) => Promise<object>;
       stat: (path: string) => Promise<{
@@ -64,12 +66,16 @@ async function loadHooks(
   const handlers = new Map<string, unknown>();
   await mcpExtensionScript.runInNewContext({
     process: {
-      env: toolPolicy ? { T3_PI_RUNTIME_MODE: toolPolicy.mode } : {},
+      env: {
+        T3_PI_RUNTIME_MODE: toolPolicy?.mode,
+        T3_PI_DELEGATED: toolPolicy?.delegated ? "1" : "0",
+      },
       argv,
       platform: NodePath.sep === "\\" ? "win32" : "posix",
       cwd: () => toolPolicy?.cwd,
     },
     Buffer,
+    NodeCrypto,
     NodeFSP: toolPolicy?.fs ?? NodeFSP,
     NodePath,
     stripFrontmatter: (content: string) => content,
@@ -494,6 +500,52 @@ describe("Pi MCP tool schemas", () => {
       arguments: { depth: 2 },
     });
   });
+});
+
+it("breaks rotating pinned Git reads without blocking new evidence or mixed shell commands", async () => {
+  const hooks = await loadHooks([], [], {
+    mode: "full-access",
+    cwd: "/workspace",
+    delegated: true,
+    tools: [{ name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } }],
+  });
+  type Hook = (event: unknown, ctx: unknown) => unknown;
+  const call = hooks.get("tool_call") as Hook;
+  const end = hooks.get("turn_end") as Hook;
+  const ctx = { hasPendingMessages: () => false, abort: assert.fail };
+  const read = (file: string) => `git show ${"a".repeat(40)}:${file} | nl -ba | sed -n '10,25p'`;
+  const commands = [read("a"), `${read("b")} && echo "---" && ${read("c")}`, read("d")];
+  let blocked = false;
+  for (let i = 0; i < 60; i++) {
+    const toolCallId = `call-${i}`;
+    const command = commands[i % commands.length]!;
+    const decision = await call({ toolName: "bash", input: { command }, toolCallId }, ctx);
+    if (decision !== undefined) {
+      assert.isAtLeast(i, 30, "changing results are progress");
+      assert.deepInclude(decision, { block: true });
+      blocked = true;
+      break;
+    }
+    await end(
+      {
+        entries: [],
+        toolResults: [
+          {
+            toolCallId,
+            isError: false,
+            content: [{ type: "text", text: String(Math.min(i, 30)) }],
+          },
+        ],
+      },
+      ctx,
+    );
+  }
+  assert.isTrue(blocked);
+  for (const command of [read("new"), `${read("a")} && touch output`]) {
+    assert.isUndefined(
+      await call({ toolName: "bash", toolCallId: command, input: { command } }, ctx),
+    );
+  }
 });
 
 describe("Pi tool discovery permissions", () => {
